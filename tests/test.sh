@@ -9,7 +9,7 @@ NS_B=ns-b
 PASS=0; FAIL=0
 
 # Benchmark timing
-TOTAL_START=$(date +%s.%N)
+TIME_START=$(date +%s.%N)
 
 # Templates
 INGRESS_TEMPLATE=ingress-template.yaml
@@ -125,7 +125,6 @@ run_test() {                     # $1=name $2=kind_a $3=host_a $4=path_a $5=kind
     printf "\033[31mFAIL\033[0m %s: fail also for ns A (expected OK)\n" "$name"
     FAIL=$((FAIL+1)); return
   fi
-  sleep 0.3
 
   apply_resource "$kind_b" "$ns_b" "$host_b" "$path_b" "second"
   local rc=$?
@@ -241,12 +240,12 @@ case "$SUITE" in
     ;;
 esac
 
-TOTAL_END=$(date +%s.%N)
-TOTAL_TIME=$(echo "$TOTAL_END - $TOTAL_START" | bc)
+TIME_END=$(date +%s.%N)
+TIME_TOTAL=$(echo "$TIME_END - $TIME_START" | bc)
 
 echo
 echo "=========================================="
 echo "SUMMARY: PASS: $PASS  FAIL: $FAIL"
-echo "Total time: ${TOTAL_TIME}s"
+echo "Total time: ${TIME_TOTAL}s"
 echo "=========================================="
 [ "$FAIL" -eq 0 ]
