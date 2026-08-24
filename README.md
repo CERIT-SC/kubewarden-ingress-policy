@@ -1,6 +1,14 @@
 # CERIT-SC Kubewarden policies
 
-## Installation
+This repository contains Kubewarden admission policies for preventing host/path conflicts across Kubernetes ingress resources. The **[CERIT-SC Cross Traefik](policies/cerit-cross-traefik/README.md)** policy validates that new Ingress, Gateway, HTTPRoute, and Traefik IngressRoute resources do not conflict with existing resources in other namespaces.
+
+**Key features:**
+- Detects host conflicts including wildcard domains (`*.example.com`) and subdomain overlaps
+- Detects path overlaps (e.g., `/` overlaps with `/api`, but `/a` does not overlap with `/b`)
+- Allows conflicts within the same namespace (for migration scenarios)
+- Supports cross-kind conflict detection (Ingress vs Gateway vs HTTPRoute vs IngressRoute)
+
+## Installation of the policies
 
 ### 1. Access to Kubernetes resources
 
