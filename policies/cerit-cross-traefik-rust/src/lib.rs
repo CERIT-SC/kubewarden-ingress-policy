@@ -112,6 +112,18 @@ fn is_ingress(kind: &str, group: &str) -> bool {
     kind == "Ingress" && (group == "networking.k8s.io" || group == "extensions")
 }
 
+fn is_gateway(kind: &str, group: &str, version: &str) -> bool {
+    kind == "Gateway" && group == "gateway.networking.k8s.io" && version == "v1"
+}
+
+fn is_httproute(kind: &str, group: &str, version: &str) -> bool {
+    kind == "HTTPRoute" && group == "gateway.networking.k8s.io" && version == "v1"
+}
+
+fn is_traefik_ingressroute(kind: &str, group: &str, version: &str) -> bool {
+    kind == "IngressRoute" && group == "traefik.io" && version == "v1alpha1"
+}
+
 // =============================================================================
 // RESOURCE EXTRACTION HELPERS
 // =============================================================================
@@ -140,6 +152,54 @@ fn ingress_path(obj: &Value) -> Option<String> {
         .map(String::from)
 }
 
+fn gateway_hostname(obj: &Value) -> Option<String> {
+    obj.get("spec")
+        .and_then(|s| s.get("listeners"))
+        .and_then(|l| l.as_array())
+        .and_then(|listeners| listeners.first())
+        .and_then(|listener| listener.get("hostname"))
+        .and_then(|h| h.as_str())
+        .map(String::from)
+}
+
+fn httproute_hostname(obj: &Value) -> Option<String> {
+    obj.get("spec")
+        .and_then(|s| s.get("hostnames"))
+        .and_then(|h| h.as_array())
+        .and_then(|hosts| hosts.first())
+        .and_then(|h| h.as_str())
+        .map(String::from)
+}
+
+fn httproute_path(obj: &Value) -> Option<String> {
+    obj.get("spec")
+        .and_then(|s| s.get("rules"))
+        .and_then(|r| r.as_array())
+        .and_then(|rules| rules.first())
+        .and_then(|rule| rule.get("matches"))
+        .and_then(|m| m.as_array())
+        .and_then(|matches| matches.first())
+        .and_then(|m| m.get("path"))
+        .and_then(|p| p.get("value"))
+        .and_then(|v| v.as_str())
+        .map(String::from)
+}
+
+fn ingressroute_host_path(obj: &Value) -> Option<(String, String)> {
+    let spec = obj.get("spec")?.get("routes")?.as_array()?;
+    for route in spec {
+        let match_expr = route.get("match")?.as_str()?;
+        let hosts = extract_traefik_hosts(match_expr);
+        let paths = extract_traefik_paths(match_expr);
+        if !hosts.is_empty() {
+            let host = hosts[0].clone();
+            let path = traefik_path_from_matches(&paths);
+            return Some((host, path));
+        }
+    }
+    None
+}
+
 #[no_mangle]
 pub extern "C" fn wapc_init() {
     register_function("validate", validate);
@@ -148,40 +208,61 @@ pub extern "C" fn wapc_init() {
 }
 
 fn validate(payload: &[u8]) -> CallResult {
-    // Parse the admission review request manually
     let request: Value = serde_json::from_slice(payload)?;
-
     let request_obj = request.get("request").ok_or("no request field")?;
     let kind = request_obj.get("kind").ok_or("no kind field")?;
     let kind_name = kind.get("kind").and_then(|k| k.as_str()).unwrap_or("");
     let kind_group = kind.get("group").and_then(|g| g.as_str()).unwrap_or("");
-
-    // Only check Ingress resources
-    if !is_ingress(kind_name, kind_group) {
-        return accept_request();
-    }
+    let kind_version = kind.get("version").and_then(|v| v.as_str()).unwrap_or("");
 
     let obj = request_obj.get("object").ok_or("no object field")?.clone();
     let inp_ns = request_obj.get("namespace").and_then(|n| n.as_str()).unwrap_or("");
 
-    let inp_host = match ingress_host(&obj) {
-        Some(h) => h,
-        None => return accept_request(),
+    // Get input host and path based on resource type
+    let (inp_host, inp_path) = if is_ingress(kind_name, kind_group) {
+        let host = match ingress_host(&obj) {
+            Some(h) => h,
+            None => return accept_request(),
+        };
+        let path = match ingress_path(&obj) {
+            Some(p) => p,
+            None => return accept_request(),
+        };
+        (host, path)
+    } else if is_gateway(kind_name, kind_group, kind_version) {
+        let host = match gateway_hostname(&obj) {
+            Some(h) => h,
+            None => return accept_request(),
+        };
+        (host, "/".to_string())
+    } else if is_httproute(kind_name, kind_group, kind_version) {
+        let host = match httproute_hostname(&obj) {
+            Some(h) => h,
+            None => return accept_request(),
+        };
+        let path = match httproute_path(&obj) {
+            Some(p) => p,
+            None => return accept_request(),
+        };
+        (host, path)
+    } else if is_traefik_ingressroute(kind_name, kind_group, kind_version) {
+        let (host, path) = match ingressroute_host_path(&obj) {
+            Some(t) => t,
+            None => return accept_request(),
+        };
+        (host, path)
+    } else {
+        return accept_request();
     };
 
-    let inp_path = match ingress_path(&obj) {
-        Some(p) => p,
-        None => return accept_request(),
-    };
-
-    // List ingresses in all namespaces except the input namespace
+    // List of namespaces to check (excluding input namespace)
     let namespaces = vec!["ns-a".to_string(), "ns-b".to_string()];
 
-    for namespace in namespaces {
+    // Check against Ingresses
+    for namespace in &namespaces {
         if namespace == inp_ns {
             continue;
         }
-
         let req = ListResourcesByNamespaceRequest {
             api_version: "networking.k8s.io/v1".to_string(),
             kind: "Ingress".to_string(),
@@ -189,18 +270,16 @@ fn validate(payload: &[u8]) -> CallResult {
             label_selector: None,
             field_selector: None,
         };
-
         match list_resources_by_namespace::<Ingress>(&req) {
             Ok(list) => {
                 for other in list.items.iter() {
                     let other_obj = serde_json::to_value(other).unwrap_or_default();
-
                     if let Some(inv_host) = ingress_host(&other_obj) {
                         if let Some(inv_path) = ingress_path(&other_obj) {
                             if host_conflict(&inp_host, &inv_host) && path_overlap(&inp_path, &inv_path) {
                                 let msg = format!(
-                                    "ingress host <{}{}> conflicts with an existing ingress in namespace {}",
-                                    inp_host, inp_path, namespace
+                                    "{} host <{}{}> conflicts with an existing ingress in namespace {}",
+                                    kind_name, inp_host, inp_path, namespace
                                 );
                                 return reject_request(Some(msg), None, None, None);
                             }
@@ -209,11 +288,112 @@ fn validate(payload: &[u8]) -> CallResult {
                 }
             }
             Err(e) => {
-                let msg = format!(
-                    "error listing ingresses in {}: {} - check RBAC permissions",
-                    namespace, e
-                );
-                return reject_request(Some(msg), None, None, None);
+                return reject_request(Some(format!("error listing ingresses in {}: {}", namespace, e)), None, None, None);
+            }
+        }
+    }
+
+    // For Gateway, HTTPRoute, and IngressRoute, we need to use raw JSON deserialization
+    // since k8s-openapi doesn't have types for these without additional features
+
+    // Check against Gateways
+    for namespace in &namespaces {
+        if namespace == inp_ns {
+            continue;
+        }
+        let req = ListResourcesByNamespaceRequest {
+            api_version: "gateway.networking.k8s.io/v1".to_string(),
+            kind: "Gateway".to_string(),
+            namespace: namespace.clone(),
+            label_selector: None,
+            field_selector: None,
+        };
+        // Use raw JSON - the API returns a List structure with items array
+        let result = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+        let response_raw = guest::host_call("kubewarden", "kubernetes", "list_resources_by_namespace", &result)
+            .map_err(|e| format!("waPC call failed: {}", e))?;
+
+        if let Ok(list_value) = serde_json::from_slice::<Value>(&response_raw) {
+            if let Some(items) = list_value.get("items").and_then(|i| i.as_array()) {
+                for other in items {
+                    if let Some(inv_host) = gateway_hostname(other) {
+                        if host_conflict(&inp_host, &inv_host) {
+                            let msg = format!(
+                                "{} host <{}{}> conflicts with a gateway listener hostname <{}> in namespace {}",
+                                kind_name, inp_host, inp_path, inv_host, namespace
+                            );
+                            return reject_request(Some(msg), None, None, None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Check against HTTPRoutes
+    for namespace in &namespaces {
+        if namespace == inp_ns {
+            continue;
+        }
+        let req = ListResourcesByNamespaceRequest {
+            api_version: "gateway.networking.k8s.io/v1".to_string(),
+            kind: "HTTPRoute".to_string(),
+            namespace: namespace.clone(),
+            label_selector: None,
+            field_selector: None,
+        };
+        let result = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+        let response_raw = guest::host_call("kubewarden", "kubernetes", "list_resources_by_namespace", &result)
+            .map_err(|e| format!("waPC call failed: {}", e))?;
+
+        if let Ok(list_value) = serde_json::from_slice::<Value>(&response_raw) {
+            if let Some(items) = list_value.get("items").and_then(|i| i.as_array()) {
+                for other in items {
+                    if let Some(inv_host) = httproute_hostname(other) {
+                        if let Some(inv_path) = httproute_path(other) {
+                            if host_conflict(&inp_host, &inv_host) && path_overlap(&inp_path, &inv_path) {
+                                let msg = format!(
+                                    "{} host <{}{}> conflicts with an httproute host <{}> in namespace {}",
+                                    kind_name, inp_host, inp_path, inv_host, namespace
+                                );
+                                return reject_request(Some(msg), None, None, None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Check against IngressRoutes
+    for namespace in &namespaces {
+        if namespace == inp_ns {
+            continue;
+        }
+        let req = ListResourcesByNamespaceRequest {
+            api_version: "traefik.io/v1alpha1".to_string(),
+            kind: "IngressRoute".to_string(),
+            namespace: namespace.clone(),
+            label_selector: None,
+            field_selector: None,
+        };
+        let result = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+        let response_raw = guest::host_call("kubewarden", "kubernetes", "list_resources_by_namespace", &result)
+            .map_err(|e| format!("waPC call failed: {}", e))?;
+
+        if let Ok(list_value) = serde_json::from_slice::<Value>(&response_raw) {
+            if let Some(items) = list_value.get("items").and_then(|i| i.as_array()) {
+                for other in items {
+                    if let Some((inv_host, inv_path)) = ingressroute_host_path(other) {
+                        if host_conflict(&inp_host, &inv_host) && path_overlap(&inp_path, &inv_path) {
+                            let msg = format!(
+                                "{} host <{}{}> conflicts with an ingressroute host <{}> in namespace {}",
+                                kind_name, inp_host, inp_path, inv_host, namespace
+                            );
+                            return reject_request(Some(msg), None, None, None);
+                        }
+                    }
+                }
             }
         }
     }
@@ -222,7 +402,6 @@ fn validate(payload: &[u8]) -> CallResult {
 }
 
 fn validate_settings(payload: &[u8]) -> CallResult {
-    // Accept any settings (we don't use settings)
     Ok(serde_json::to_vec(&serde_json::json!({"valid": true}))?)
 }
 
