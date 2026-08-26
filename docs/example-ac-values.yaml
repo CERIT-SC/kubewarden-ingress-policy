@@ -13,7 +13,6 @@ policyServer:
   permissions:
     - apiGroup: ""
       resources:
-        - namespaces
         - pods
         - services
     - apiGroup: "networking.k8s.io"
@@ -26,12 +25,6 @@ policyServer:
     - apiGroup: "gateway.networking.k8s.io"
       resources:
         - gateways
-      verbs:
-        - get
-        - list
-        - watch
-    - apiGroup: "gateway.networking.k8s.io"
-      resources:
         - httproutes
       verbs:
         - get
@@ -40,6 +33,13 @@ policyServer:
     - apiGroup: "traefik.io"
       resources:
         - ingressroutes
+      verbs:
+        - get
+        - list
+        - watch
+    - apiGroup: ""
+      resources:
+        - namespaces
       verbs:
         - get
         - list
