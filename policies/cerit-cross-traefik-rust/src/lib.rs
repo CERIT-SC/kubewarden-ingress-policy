@@ -1,13 +1,15 @@
-use k8s_openapi::List;
+use guest::prelude::*;
 use k8s_openapi::api::core::v1::Namespace;
-use kubewarden_policy_sdk::host_capabilities::kubernetes::{list_all_resources, ListAllResourcesRequest, ListResourcesByNamespaceRequest};
+use k8s_openapi::List;
+use kubewarden_policy_sdk::host_capabilities::kubernetes::{
+    list_all_resources, ListAllResourcesRequest, ListResourcesByNamespaceRequest,
+};
 use kubewarden_policy_sdk::wapc_guest as guest;
-use kubewarden_policy_sdk::{accept_request, reject_request, logging};
+use kubewarden_policy_sdk::{accept_request, logging, reject_request};
 use lazy_static::lazy_static;
 use regex::Regex;
 use serde_json::Value;
-use guest::prelude::*;
-use slog::{info, debug, Logger};
+use slog::{debug, info, Logger};
 
 extern crate kubewarden_policy_sdk as kubewarden;
 
@@ -40,32 +42,51 @@ fn traefik_path_from_matches(paths: &[String]) -> String {
 }
 
 fn host_conflict(host1: &str, host2: &str) -> bool {
-    if host1 == host2 { return true; }
+    if host1 == host2 {
+        return true;
+    }
     if host1.starts_with("*.") && !host2.starts_with("*.") {
         let suffix = &host1[2..];
-        if host2.ends_with(suffix) && host2.split('.').count() > suffix.split('.').count() { return true; }
+        if host2.ends_with(suffix) && host2.split('.').count() > suffix.split('.').count() {
+            return true;
+        }
     }
     if host2.starts_with("*.") && !host1.starts_with("*.") {
         let suffix = &host2[2..];
-        if host1.ends_with(suffix) && host1.split('.').count() > suffix.split('.').count() { return true; }
+        if host1.ends_with(suffix) && host1.split('.').count() > suffix.split('.').count() {
+            return true;
+        }
     }
     false
 }
 
 fn path_overlap(p1: &str, p2: &str) -> bool {
-    if p1 == p2 || p1 == "/" || p1 == "" || p2 == "/" || p2 == "" { return true; }
+    if p1 == p2 || p1 == "/" || p1 == "" || p2 == "/" || p2 == "" {
+        return true;
+    }
     let (n1, n2) = (p1.trim_end_matches('/'), p2.trim_end_matches('/'));
-    if n1 == n2 { return true; }
+    if n1 == n2 {
+        return true;
+    }
     n2.starts_with(&format!("{}/", n1)) || n1.starts_with(&format!("{}/", n2))
 }
 
-fn is_ingress(kind: &str, group: &str) -> bool { kind == "Ingress" && (group == "networking.k8s.io" || group == "extensions") }
-fn is_gateway(kind: &str, group: &str, version: &str) -> bool { kind == "Gateway" && group == "gateway.networking.k8s.io" && version == "v1" }
-fn is_httproute(kind: &str, group: &str, version: &str) -> bool { kind == "HTTPRoute" && group == "gateway.networking.k8s.io" && version == "v1" }
-fn is_traefik_ingressroute(kind: &str, group: &str, version: &str) -> bool { kind == "IngressRoute" && group == "traefik.io" && version == "v1alpha1" }
+fn is_ingress(kind: &str, group: &str) -> bool {
+    kind == "Ingress" && (group == "networking.k8s.io" || group == "extensions")
+}
+fn is_gateway(kind: &str, group: &str, version: &str) -> bool {
+    kind == "Gateway" && group == "gateway.networking.k8s.io" && version == "v1"
+}
+fn is_httproute(kind: &str, group: &str, version: &str) -> bool {
+    kind == "HTTPRoute" && group == "gateway.networking.k8s.io" && version == "v1"
+}
+fn is_traefik_ingressroute(kind: &str, group: &str, version: &str) -> bool {
+    kind == "IngressRoute" && group == "traefik.io" && version == "v1alpha1"
+}
 
 fn ingress_host(obj: &Value) -> Option<String> {
-    obj.get("spec")?.get("rules")?.as_array()?.first()?.get("host")?.as_str().map(String::from)
+    obj.get("spec")?.get("rules")?.as_array()?.first()?
+        .get("host")?.as_str().map(String::from)
 }
 
 fn ingress_path(obj: &Value) -> Option<String> {
@@ -75,11 +96,13 @@ fn ingress_path(obj: &Value) -> Option<String> {
 }
 
 fn gateway_hostname(obj: &Value) -> Option<String> {
-    obj.get("spec")?.get("listeners")?.as_array()?.first()?.get("hostname")?.as_str().map(String::from)
+    obj.get("spec")?.get("listeners")?.as_array()?.first()?
+        .get("hostname")?.as_str().map(String::from)
 }
 
 fn httproute_hostname(obj: &Value) -> Option<String> {
-    obj.get("spec")?.get("hostnames")?.as_array()?.first()?.as_str().map(String::from)
+    obj.get("spec")?.get("hostnames")?.as_array()?.first()?
+        .as_str().map(String::from)
 }
 
 fn httproute_path(obj: &Value) -> Option<String> {
@@ -93,46 +116,86 @@ fn ingressroute_host_path(obj: &Value) -> Option<(String, String)> {
         let m = route.get("match")?.as_str()?;
         let hosts = extract_traefik_hosts(m);
         if !hosts.is_empty() {
-            return Some((hosts[0].clone(), traefik_path_from_matches(&extract_traefik_paths(m))));
+            return Some((
+                hosts[0].clone(),
+                traefik_path_from_matches(&extract_traefik_paths(m)),
+            ));
         }
     }
     None
 }
 
-fn list_resources_raw(api_version: &str, kind: &str, namespace: &str) -> Result<Vec<Value>, String> {
+fn list_resources_raw(
+    api_version: &str,
+    kind: &str,
+    namespace: &str,
+) -> Result<Vec<Value>, String> {
     let req = ListResourcesByNamespaceRequest {
-        api_version: api_version.to_string(), kind: kind.to_string(),
-        namespace: namespace.to_string(), label_selector: None, field_selector: None,
+        api_version: api_version.to_string(),
+        kind: kind.to_string(),
+        namespace: namespace.to_string(),
+        label_selector: None,
+        field_selector: None,
     };
-    let resp = guest::host_call("kubewarden", "kubernetes", "list_resources_by_namespace", &serde_json::to_vec(&req).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("waPC call failed: {}", e))?;
+    let resp = guest::host_call(
+        "kubewarden",
+        "kubernetes",
+        "list_resources_by_namespace",
+        &serde_json::to_vec(&req).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("waPC call failed: {}", e))?;
     let v: Value = serde_json::from_slice(&resp).map_err(|e| e.to_string())?;
-    Ok(v.get("items").and_then(|i| i.as_array()).map(|a| a.to_vec()).unwrap_or_default())
+    Ok(v.get("items")
+        .and_then(|i| i.as_array())
+        .map(|a| a.to_vec())
+        .unwrap_or_default())
 }
 
 /// Check conflicts against resources in other namespaces
 /// Returns Some(error_message) if conflict found, None otherwise
 fn check_against_resources<F, G>(
-    namespaces: &[String], inp_ns: &str, inp_host: &str, inp_path: &str,
-    api_version: &str, kind: &str, inv_host_fn: F, inv_path_fn: G, has_path: bool,
+    namespaces: &[String],
+    inp_ns: &str,
+    inp_host: &str,
+    inp_path: &str,
+    api_version: &str,
+    kind: &str,
+    inv_host_fn: F,
+    inv_path_fn: G,
+    has_path: bool,
 ) -> Option<String>
 where
     F: Fn(&Value) -> Option<String>,
     G: Fn(&Value) -> Option<String>,
 {
     for ns in namespaces {
-        if ns == inp_ns { continue; }
+        if ns == inp_ns {
+            continue;
+        }
         let items = list_resources_raw(api_version, kind, ns).ok()?;
         for item in items {
             let inv_host = inv_host_fn(&item)?;
-            if !host_conflict(inp_host, &inv_host) { continue; }
+            if !host_conflict(inp_host, &inv_host) {
+                continue;
+            }
             if has_path {
                 let inv_path = inv_path_fn(&item)?;
                 if path_overlap(inp_path, &inv_path) {
-                    return Some(format!("conflicts with {} {}{} in namespace {}", kind.to_lowercase(), inv_host, inv_path, ns));
+                    return Some(format!(
+                        "conflicts with {} {}{} in namespace {}",
+                        kind.to_lowercase(),
+                        inv_host,
+                        inv_path,
+                        ns
+                    ));
                 }
             } else if path_overlap(inp_path, "/") {
-                return Some(format!("conflicts with {} {} in namespace {}", kind.to_lowercase(), inv_host, ns));
+                return Some(format!(
+                    "conflicts with {} {} in namespace {}",
+                    kind.to_lowercase(),
+                    inv_host,
+                    ns
+                ));
             }
         }
     }
@@ -156,9 +219,15 @@ fn get_namespaces_to_check(current_namespace: &str) -> Result<Vec<String>, Strin
     })
     .map_err(|e| format!("failed to list namespaces: {}", e))?;
 
-    let ns_list: Vec<String> = namespaces.items
+    let ns_list: Vec<String> = namespaces
+        .items
         .iter()
-        .filter(|ns| ns.metadata.name.as_ref().map_or(false, |n| n != current_namespace))
+        .filter(|ns| {
+            ns.metadata
+                .name
+                .as_ref()
+                .map_or(false, |n| n != current_namespace)
+        })
         .filter_map(|ns| ns.metadata.name.clone())
         .collect();
     debug!(LOG_DRAIN, "Found namespaces to check"; "count" => ns_list.len());
@@ -201,52 +270,94 @@ fn validate(payload: &[u8]) -> CallResult {
     // Check against all resource types
     debug!(LOG_DRAIN, "Checking against Ingress resources");
     if let Some(msg) = check_against_resources(
-        &namespaces, &inp_ns, &inp_host, &inp_path,
-        "networking.k8s.io/v1", "Ingress",
-        ingress_host, ingress_path, true,
-    ) {
-        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => format!("{}{}", inp_host, inp_path), "message" => &msg);
-        return reject_request(
-            Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
-            None, None, None,
-        );
-    }
-    debug!(LOG_DRAIN, "Checking against Gateway resources");
-    if let Some(msg) = check_against_resources(
-        &namespaces, &inp_ns, &inp_host, &inp_path,
-        "gateway.networking.k8s.io/v1", "Gateway",
-        gateway_hostname, |_| None, false,
-    ) {
-        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => inp_host.clone(), "message" => &msg);
-        return reject_request(
-            Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
-            None, None, None,
-        );
-    }
-    debug!(LOG_DRAIN, "Checking against HTTPRoute resources");
-    if let Some(msg) = check_against_resources(
-        &namespaces, &inp_ns, &inp_host, &inp_path,
-        "gateway.networking.k8s.io/v1", "HTTPRoute",
-        httproute_hostname, httproute_path, true,
-    ) {
-        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => inp_host.clone(), "message" => &msg);
-        return reject_request(
-            Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
-            None, None, None,
-        );
-    }
-    debug!(LOG_DRAIN, "Checking against IngressRoute resources");
-    if let Some(msg) = check_against_resources(
-        &namespaces, &inp_ns, &inp_host, &inp_path,
-        "traefik.io/v1alpha1", "IngressRoute",
-        |o| ingressroute_host_path(o).map(|(h,_)| h),
-        |o| ingressroute_host_path(o).map(|(_,p)| p),
+        &namespaces,
+        &inp_ns,
+        &inp_host,
+        &inp_path,
+        "networking.k8s.io/v1",
+        "Ingress",
+        ingress_host,
+        ingress_path,
         true,
     ) {
         info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => format!("{}{}", inp_host, inp_path), "message" => &msg);
         return reject_request(
-            Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
-            None, None, None,
+            Some(format!(
+                "{} host <{}{}> {}",
+                kind_name, inp_host, inp_path, msg
+            )),
+            None,
+            None,
+            None,
+        );
+    }
+    debug!(LOG_DRAIN, "Checking against Gateway resources");
+    if let Some(msg) = check_against_resources(
+        &namespaces,
+        &inp_ns,
+        &inp_host,
+        &inp_path,
+        "gateway.networking.k8s.io/v1",
+        "Gateway",
+        gateway_hostname,
+        |_| None,
+        false,
+    ) {
+        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => inp_host.clone(), "message" => &msg);
+        return reject_request(
+            Some(format!(
+                "{} host <{}{}> {}",
+                kind_name, inp_host, inp_path, msg
+            )),
+            None,
+            None,
+            None,
+        );
+    }
+    debug!(LOG_DRAIN, "Checking against HTTPRoute resources");
+    if let Some(msg) = check_against_resources(
+        &namespaces,
+        &inp_ns,
+        &inp_host,
+        &inp_path,
+        "gateway.networking.k8s.io/v1",
+        "HTTPRoute",
+        httproute_hostname,
+        httproute_path,
+        true,
+    ) {
+        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => inp_host.clone(), "message" => &msg);
+        return reject_request(
+            Some(format!(
+                "{} host <{}{}> {}",
+                kind_name, inp_host, inp_path, msg
+            )),
+            None,
+            None,
+            None,
+        );
+    }
+    debug!(LOG_DRAIN, "Checking against IngressRoute resources");
+    if let Some(msg) = check_against_resources(
+        &namespaces,
+        &inp_ns,
+        &inp_host,
+        &inp_path,
+        "traefik.io/v1alpha1",
+        "IngressRoute",
+        |o| ingressroute_host_path(o).map(|(h, _)| h),
+        |o| ingressroute_host_path(o).map(|(_, p)| p),
+        true,
+    ) {
+        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => format!("{}{}", inp_host, inp_path), "message" => &msg);
+        return reject_request(
+            Some(format!(
+                "{} host <{}{}> {}",
+                kind_name, inp_host, inp_path, msg
+            )),
+            None,
+            None,
+            None,
         );
     }
 
@@ -259,7 +370,9 @@ fn validate_settings(_payload: &[u8]) -> CallResult {
 }
 
 fn protocol_version(_payload: &[u8]) -> CallResult {
-    Ok(serde_json::to_vec(&kubewarden::metadata::ProtocolVersion::default())?)
+    Ok(serde_json::to_vec(
+        &kubewarden::metadata::ProtocolVersion::default(),
+    )?)
 }
 
 #[cfg(test)]
@@ -267,7 +380,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_host_conflict_exact_match() { assert!(host_conflict("app.example.com", "app.example.com")); }
+    fn test_host_conflict_exact_match() {
+        assert!(host_conflict("app.example.com", "app.example.com"));
+    }
 
     #[test]
     fn test_host_conflict_wildcard_vs_specific() {
@@ -313,11 +428,17 @@ mod tests {
 
     #[test]
     fn test_extract_traefik_hosts() {
-        assert_eq!(extract_traefik_hosts(r"Host(`app.example.com`) && PathPrefix(`/api`)"), vec!["app.example.com"]);
+        assert_eq!(
+            extract_traefik_hosts(r"Host(`app.example.com`) && PathPrefix(`/api`)"),
+            vec!["app.example.com"]
+        );
     }
 
     #[test]
     fn test_extract_traefik_paths() {
-        assert_eq!(extract_traefik_paths(r"Host(`app.example.com`) && PathPrefix(`/api`)"), vec!["/api"]);
+        assert_eq!(
+            extract_traefik_paths(r"Host(`app.example.com`) && PathPrefix(`/api`)"),
+            vec!["/api"]
+        );
     }
 }
