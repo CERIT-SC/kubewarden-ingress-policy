@@ -44,7 +44,7 @@ jobs:
         working-directory: ${{ env.POLICY_PATH }}
         run: |
           cargo build --release --target wasm32-unknown-unknown
-          cp target/wasm32-unknown-unknown/release/${{ env.POLICY_NAME }}.wasm policy.wasm
+          cp target/wasm32-unknown-unknown/release/cerit_cross_traefik.wasm policy.wasm
 
       - name: Test policy
         working-directory: ${{ env.POLICY_PATH }}
