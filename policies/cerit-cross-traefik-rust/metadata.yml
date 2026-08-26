@@ -18,6 +18,8 @@ rules:
 mutating: false
 contextAware: true
 contextAwareResources:
+  - apiVersion: v1
+    kind: Namespace
   - apiVersion: networking.k8s.io/v1
     kind: Ingress
   - apiVersion: gateway.networking.k8s.io/v1
@@ -30,7 +32,7 @@ executionMode: kubewarden-wapc
 backgroundAudit: true
 annotations:
   io.artifacthub.displayName: CERIT-SC Cross Traefik
-  io.artifacthub.resources: Ingress, Gateway, HTTPRoute, IngressRoute
+  io.artifacthub.resources: Ingress, Gateway, HTTPRoute, IngressRoute, Namespace
   io.artifacthub.keywords: ingress, gateway, httproute, ingressroute, kubewarden
 #  io.kubewarden.policy.ociUrl:
   io.kubewarden.policy.title: cerit-cross-traefik
