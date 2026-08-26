@@ -7,7 +7,7 @@ use lazy_static::lazy_static;
 use regex::Regex;
 use serde_json::Value;
 use guest::prelude::*;
-use slog::{info, Logger};
+use slog::{info, debug, Logger};
 
 extern crate kubewarden_policy_sdk as kubewarden;
 
@@ -147,7 +147,7 @@ pub extern "C" fn wapc_init() {
 }
 
 fn get_namespaces_to_check(current_namespace: &str) -> Result<Vec<String>, String> {
-    info!(LOG_DRAIN, "Listing all namespaces"; "excluding" => current_namespace);
+    debug!(LOG_DRAIN, "Listing all namespaces"; "excluding" => current_namespace);
     let namespaces: List<Namespace> = list_all_resources(&ListAllResourcesRequest {
         api_version: "v1".to_string(),
         kind: "Namespace".to_string(),
@@ -161,12 +161,12 @@ fn get_namespaces_to_check(current_namespace: &str) -> Result<Vec<String>, Strin
         .filter(|ns| ns.metadata.name.as_ref().map_or(false, |n| n != current_namespace))
         .filter_map(|ns| ns.metadata.name.clone())
         .collect();
-    info!(LOG_DRAIN, "Found namespaces to check"; "count" => ns_list.len());
+    debug!(LOG_DRAIN, "Found namespaces to check"; "count" => ns_list.len());
     Ok(ns_list)
 }
 
 fn validate(payload: &[u8]) -> CallResult {
-    info!(LOG_DRAIN, "Validate called");
+    debug!(LOG_DRAIN, "Validate called");
     let request: Value = serde_json::from_slice(payload)?;
     let req = request.get("request").ok_or("no request field")?;
     let kind = req.get("kind").ok_or("no kind field")?;
@@ -177,7 +177,7 @@ fn validate(payload: &[u8]) -> CallResult {
     let obj = req.get("object").ok_or("no object field")?.clone();
     let inp_ns = req.get("namespace").and_then(|n| n.as_str()).unwrap_or("");
 
-    info!(LOG_DRAIN, "Processing resource"; "kind" => kind_name, "namespace" => inp_ns);
+    debug!(LOG_DRAIN, "Processing resource"; "kind" => kind_name, "namespace" => inp_ns);
 
     let (inp_host, inp_path) = if is_ingress(kind_name, kind_group) {
         let host = ingress_host(&obj).ok_or("no host in ingress")?;
@@ -199,43 +199,43 @@ fn validate(payload: &[u8]) -> CallResult {
     let namespaces = get_namespaces_to_check(inp_ns)?;
 
     // Check against all resource types
-    info!(LOG_DRAIN, "Checking against Ingress resources");
+    debug!(LOG_DRAIN, "Checking against Ingress resources");
     if let Some(msg) = check_against_resources(
         &namespaces, &inp_ns, &inp_host, &inp_path,
         "networking.k8s.io/v1", "Ingress",
         ingress_host, ingress_path, true,
     ) {
-        info!(LOG_DRAIN, "Conflict detected"; "message" => &msg);
+        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => format!("{}{}", inp_host, inp_path), "message" => &msg);
         return reject_request(
             Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
             None, None, None,
         );
     }
-    info!(LOG_DRAIN, "Checking against Gateway resources");
+    debug!(LOG_DRAIN, "Checking against Gateway resources");
     if let Some(msg) = check_against_resources(
         &namespaces, &inp_ns, &inp_host, &inp_path,
         "gateway.networking.k8s.io/v1", "Gateway",
         gateway_hostname, |_| None, false,
     ) {
-        info!(LOG_DRAIN, "Conflict detected"; "message" => &msg);
+        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => inp_host.clone(), "message" => &msg);
         return reject_request(
             Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
             None, None, None,
         );
     }
-    info!(LOG_DRAIN, "Checking against HTTPRoute resources");
+    debug!(LOG_DRAIN, "Checking against HTTPRoute resources");
     if let Some(msg) = check_against_resources(
         &namespaces, &inp_ns, &inp_host, &inp_path,
         "gateway.networking.k8s.io/v1", "HTTPRoute",
         httproute_hostname, httproute_path, true,
     ) {
-        info!(LOG_DRAIN, "Conflict detected"; "message" => &msg);
+        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => inp_host.clone(), "message" => &msg);
         return reject_request(
             Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
             None, None, None,
         );
     }
-    info!(LOG_DRAIN, "Checking against IngressRoute resources");
+    debug!(LOG_DRAIN, "Checking against IngressRoute resources");
     if let Some(msg) = check_against_resources(
         &namespaces, &inp_ns, &inp_host, &inp_path,
         "traefik.io/v1alpha1", "IngressRoute",
@@ -243,14 +243,14 @@ fn validate(payload: &[u8]) -> CallResult {
         |o| ingressroute_host_path(o).map(|(_,p)| p),
         true,
     ) {
-        info!(LOG_DRAIN, "Conflict detected"; "message" => &msg);
+        info!(LOG_DRAIN, "Conflict detected"; "kind" => kind_name, "host" => format!("{}{}", inp_host, inp_path), "message" => &msg);
         return reject_request(
             Some(format!("{} host <{}{}> {}", kind_name, inp_host, inp_path, msg)),
             None, None, None,
         );
     }
 
-    info!(LOG_DRAIN, "No conflicts found, accepting");
+    info!(LOG_DRAIN, "No conflicts found, accepting"; "kind" => kind_name, "host" => inp_host, "namespace" => inp_ns);
     accept_request()
 }
 
