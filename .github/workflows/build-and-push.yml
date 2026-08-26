@@ -9,7 +9,7 @@ on:
 
 env:
   POLICY_NAME: cerit-cross-traefik
-  POLICY_PATH: policies/cerit-cross-traefik
+  POLICY_PATH: policies/cerit-cross-traefik-rust
   IMAGE_NAME: registry://${{ secrets.REGISTRY_URL }}/cerit-cross-traefik
 
 jobs:
@@ -20,18 +20,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install OPA
-        run: |
-          wget -qO opa https://github.com/open-policy-agent/opa/releases/download/v1.19.1/opa_linux_amd64_static
-          chmod +x opa
-          sudo mv opa /usr/local/bin/
-
       - name: Install kwctl
         run: |
           wget -qO kwctl.zip https://github.com/kubewarden/kwctl/releases/download/v1.31.0/kwctl-linux-x86_64.zip
           unzip kwctl.zip
           chmod +x kwctl-linux-x86_64
           sudo mv kwctl-linux-x86_64 /usr/local/bin/kwctl
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Log in to Container Registry
         if: github.event_name != 'pull_request'
@@ -41,11 +40,21 @@ jobs:
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_TOKEN }}
 
-      - name: Build, test, and annotate
+      - name: Build policy
         working-directory: ${{ env.POLICY_PATH }}
         run: |
-          make test
-          make annotated-policy.wasm
+          cargo build --release --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/${{ env.POLICY_NAME }}.wasm policy.wasm
+
+      - name: Test policy
+        working-directory: ${{ env.POLICY_PATH }}
+        run: |
+          cargo test
+
+      - name: Annotate policy
+        working-directory: ${{ env.POLICY_PATH }}
+        run: |
+          kwctl annotate policy.wasm -m metadata.yml -u README.md -o annotated-policy.wasm
 
       - name: Push policy to registry (tag)
         if: github.ref_type == 'tag'
