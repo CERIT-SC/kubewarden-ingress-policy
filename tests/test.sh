@@ -8,6 +8,9 @@ NS_A=ns-a
 NS_B=ns-b
 PASS=0; FAIL=0
 
+# Benchmark timing
+TOTAL_START=$(date +%s.%N)
+
 # Templates
 INGRESS_TEMPLATE=ingress-template.yaml
 GATEWAY_TEMPLATE=gateway-template.yaml
@@ -238,8 +241,12 @@ case "$SUITE" in
     ;;
 esac
 
+TOTAL_END=$(date +%s.%N)
+TOTAL_TIME=$(echo "$TOTAL_END - $TOTAL_START" | bc)
+
 echo
 echo "=========================================="
 echo "SUMMARY: PASS: $PASS  FAIL: $FAIL"
+echo "Total time: ${TOTAL_TIME}s"
 echo "=========================================="
 [ "$FAIL" -eq 0 ]
