@@ -1,7 +1,7 @@
 # IngressRoute Template
 # =====================
 # This file serves as a reference for the IngressRoute structure used in tests.
-# The actual YAML is generated dynamically in test-cross-traefik.sh using printf.
+# The actual YAML is generated dynamically in test.sh using printf.
 #
 # Example 1: Host only (no path restriction)
 # ------------------------------------------

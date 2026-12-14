@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unified test script for all policy test suites
-# Usage: ./test.sh [unique-ingress|cross-kind|cross-traefik]
+# Test script for the cerit-cross-traefik
+# Usage: ./test.sh
 
 set -u
 
@@ -152,93 +152,36 @@ trap 'echo "SIGINT received. Cleaning namespaces..."; clean_exit' INT
 kubectl get ns "$NS_A" >/dev/null 2>&1 || kubectl create ns "$NS_A" >/dev/null
 kubectl get ns "$NS_B" >/dev/null 2>&1 || kubectl create ns "$NS_B" >/dev/null
 
-SUITE="${1:-help}"
+echo "=== Testing cerit-cross-traefik ==="
+echo
 
-case "$SUITE" in
-  unique-ingress)
-    echo "=== Testing unique-ingress policy ==="
-    echo
+declare -a KINDS=( "ing:Ingress:yes" "gw:Gateway:no" "hr:HTTPRoute:yes" "ir:IngressRoute:no" )
+
+for combo_a in "${KINDS[@]}"; do
+  IFS=':' read -r kind_a name_a has_path_a <<< "$combo_a"
+
+  for combo_b in "${KINDS[@]}"; do
+    IFS=':' read -r kind_b name_b has_path_b <<< "$combo_b"
+
+    echo "--- ${name_a} vs ${name_b} ---"
+
     for scenario in "${SCENARIOS[@]}"; do
       read -r name host_a path_a host_b path_b expect scope <<< "$scenario"
-      run_test "${name}" "ing" "$host_a" "$path_a" "ing" "$host_b" "$path_b" "$expect" "$scope"
+
+      [[ "$has_path_a" == "no" && "$path_a" != "/" ]] && continue
+      [[ "$has_path_b" == "no" && "$path_b" != "/" ]] && continue
+
+      actual_path_a="$path_a"
+      actual_path_b="$path_b"
+      [[ "$has_path_a" == "no" ]] && actual_path_a="-"
+      [[ "$has_path_b" == "no" ]] && actual_path_b="-"
+
+      run_test "${kind_a}-${kind_b}-${name}" "$kind_a" "$host_a" "$actual_path_a" \
+               "$kind_b" "$host_b" "$actual_path_b" "$expect" "$scope"
     done
     echo
-    ;;
-
-  cross-kind)
-    echo "=== Testing cross-kind policy ==="
-    echo
-    declare -a KINDS=( "ing:Ingress:yes" "gw:Gateway:no" "hr:HTTPRoute:yes" )
-
-    for combo_a in "${KINDS[@]}"; do
-      IFS=':' read -r kind_a name_a has_path_a <<< "$combo_a"
-
-      for combo_b in "${KINDS[@]}"; do
-        IFS=':' read -r kind_b name_b has_path_b <<< "$combo_b"
-
-        echo "--- ${name_a} vs ${name_b} ---"
-
-        for scenario in "${SCENARIOS[@]}"; do
-          read -r name host_a path_a host_b path_b expect scope <<< "$scenario"
-
-          [[ "$has_path_a" == "no" && "$path_a" != "/" ]] && continue
-          [[ "$has_path_b" == "no" && "$path_b" != "/" ]] && continue
-
-          actual_path_a="$path_a"
-          actual_path_b="$path_b"
-          [[ "$has_path_a" == "no" ]] && actual_path_a="-"
-          [[ "$has_path_b" == "no" ]] && actual_path_b="-"
-
-          run_test "${kind_a}-${kind_b}-${name}" "$kind_a" "$host_a" "$actual_path_a" \
-                   "$kind_b" "$host_b" "$actual_path_b" "$expect" "$scope"
-        done
-        echo
-      done
-    done
-    ;;
-
-  cross-traefik)
-    echo "=== Testing cross-traefik policy ==="
-    echo
-    declare -a KINDS=( "ing:Ingress:yes" "gw:Gateway:no" "hr:HTTPRoute:yes" "ir:IngressRoute:no" )
-
-    for combo_a in "${KINDS[@]}"; do
-      IFS=':' read -r kind_a name_a has_path_a <<< "$combo_a"
-
-      for combo_b in "${KINDS[@]}"; do
-        IFS=':' read -r kind_b name_b has_path_b <<< "$combo_b"
-
-        echo "--- ${name_a} vs ${name_b} ---"
-
-        for scenario in "${SCENARIOS[@]}"; do
-          read -r name host_a path_a host_b path_b expect scope <<< "$scenario"
-
-          [[ "$has_path_a" == "no" && "$path_a" != "/" ]] && continue
-          [[ "$has_path_b" == "no" && "$path_b" != "/" ]] && continue
-
-          actual_path_a="$path_a"
-          actual_path_b="$path_b"
-          [[ "$has_path_a" == "no" ]] && actual_path_a="-"
-          [[ "$has_path_b" == "no" ]] && actual_path_b="-"
-
-          run_test "${kind_a}-${kind_b}-${name}" "$kind_a" "$host_a" "$actual_path_a" \
-                   "$kind_b" "$host_b" "$actual_path_b" "$expect" "$scope"
-        done
-        echo
-      done
-    done
-    ;;
-
-  *)
-    echo "Usage: $0 [unique-ingress|cross-kind|cross-traefik]"
-    echo ""
-    echo "Test suites:"
-    echo "  unique-ingress   - Test Ingress-only conflicts (1 kind)"
-    echo "  cross-kind       - Test Ingress, Gateway, HTTPRoute conflicts (3 kinds)"
-    echo "  cross-traefik    - Test all kinds including Traefik IngressRoute (4 kinds)"
-    exit 1
-    ;;
-esac
+  done
+done
 
 TIME_END=$(date +%s.%N)
 TIME_TOTAL=$(echo "$TIME_END - $TIME_START" | bc)

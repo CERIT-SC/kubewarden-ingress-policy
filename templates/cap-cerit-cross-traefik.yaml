@@ -6,8 +6,6 @@ spec:
   policyServer: default
   module: registry://registry.example.com/namespace/cerit-cross-traefik:latest
   contextAwareResources:
-    - apiVersion: "v1"
-      kind: "Namespace"
     - apiVersion: "networking.k8s.io/v1"
       kind: "Ingress"
     - apiVersion: "gateway.networking.k8s.io/v1"
