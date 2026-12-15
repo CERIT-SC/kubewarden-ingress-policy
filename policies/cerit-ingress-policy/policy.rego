@@ -137,6 +137,70 @@ violation contains {"msg": msg} if {
 }
 
 # =============================================================================
+# VIOLATION RULES - Host claim required (catch-all protection)
+# Every rule/listener/route of a reviewed resource must name a host -
+# multiple host claims per resource are fine, an empty one never is. A
+# hostless sub-object serves every yet-unclaimed domain while staying
+# invisible to the conflict detection below, so this is denied
+# unconditionally: namespace and Rancher project skips do not apply. An
+# empty or missing list claims nothing either.
+# =============================================================================
+
+ingress_claims_hosts if {
+	count(input.review.object.spec.rules) > 0
+	every rule in input.review.object.spec.rules {
+		rule.host
+	}
+}
+
+gateway_claims_hosts if {
+	count(input.review.object.spec.listeners) > 0
+	every listener in input.review.object.spec.listeners {
+		listener.hostname
+	}
+}
+
+httproute_claims_hosts if {
+	count(input.review.object.spec.hostnames) > 0
+	every hostname in input.review.object.spec.hostnames {
+		hostname
+	}
+}
+
+# uses the same Host() extraction as the conflict rules (a match the
+# extractor cannot read claims nothing and is rejected here as well)
+traefik_claims_hosts if {
+	count(input.review.object.spec.routes) > 0
+	every route in input.review.object.spec.routes {
+		count(traefik_hosts(route.match)) > 0
+	}
+}
+
+violation contains {"msg": msg} if {
+	input_is_ingress
+	not ingress_claims_hosts
+	msg := "ingress must declare a host in every rule (hostless rules serve every domain)"
+}
+
+violation contains {"msg": msg} if {
+	input_is_gateway
+	not gateway_claims_hosts
+	msg := "gateway must declare a hostname on every listener (hostless listeners serve every domain)"
+}
+
+violation contains {"msg": msg} if {
+	input_is_httproute
+	not httproute_claims_hosts
+	msg := "httproute must declare spec.hostnames (without them the routes apply to every domain)"
+}
+
+violation contains {"msg": msg} if {
+	input_is_traefik_ingressroute
+	not traefik_claims_hosts
+	msg := "ingressroute match expression must contain a Host() matcher in every route (hostless routes serve every domain)"
+}
+
+# =============================================================================
 # VIOLATION RULES - Standard kinds (Ingress, Gateway, HTTPRoute)
 # =============================================================================
 

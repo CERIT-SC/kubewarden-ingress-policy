@@ -59,9 +59,10 @@ declare -a SCENARIOS=(
 # Regex-based matchers must be rejected by the policy at admission.
 # Format:
 #-------------------------------------------------------------------------------
-#  name                     kind  option          expect
+#  name                 kind  option        expect
 #-------------------------------------------------------------------------------
-# option = matcher to use: Traefik match function (ir) resp. path match type (hr)
+# option = matcher to use: Traefik match function (ir) resp. path match type (hr),
+#          "nohost" = resource claiming no host at all (catch-all)
 declare -a OPTION_CASES=(
   # Traefik IngressRoute - only Host, Path and PathPrefix are whitelisted
   "ir-host-allow          ir  host          allow"
@@ -77,6 +78,12 @@ declare -a OPTION_CASES=(
   # Ingress and Gateway have no regex-capable fields (hosts are API-validated)
   "ing-root-allow         ing root          allow"
   "gw-listener-allow      gw  root          allow"
+  # Catch-all resources (no host claim): they invisibly serve every domain
+  # while staying invisible to the host-conflict logic - rejected for all kinds
+  "ing-nohost-deny        ing nohost        deny"
+  "gw-nohost-deny         gw  nohost        deny"
+  "hr-nohost-deny         hr  nohost        deny"
+  "ir-nohost-deny         ir  nohost        deny"
 )
 
 # Extra cases: Rancher project grouping (same conflicting pair, varying labels)
@@ -162,9 +169,22 @@ run_test() {                     # $1=name $2=kind_a $3=host_a $4=kind_b $5=host
 apply_option_resource() {        # $1=kind $2=ns $3=host $4=option $5=suffix
   local kind=$1 ns=$2 host=$3 option=$4 suffix=$5
   case "$kind" in
-    ing|gw) apply_resource "$kind" "$ns" "$host" "$suffix" ;;
+    ing|gw)
+      if [[ "$option" == "nohost" ]]; then
+        # the templates always set a host - build the hostless form inline
+        case "$kind" in
+          ing) printf '%s\n' "apiVersion: networking.k8s.io/v1" "kind: Ingress" "metadata:" "  name: test-$suffix" "spec:" "  rules:" "  - http:" "      paths:" "      - path: /" "        pathType: Prefix" "        backend:" "          service:" "            name: test" "            port:" "              number: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+          gw)  printf '%s\n' "apiVersion: gateway.networking.k8s.io/v1" "kind: Gateway" "metadata:" "  name: test-$suffix" "spec:" "  gatewayClassName: nginx" "  listeners:" "  - name: http" "    port: 80" "    protocol: HTTP" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+        esac
+        return
+      fi
+      apply_resource "$kind" "$ns" "$host" "$suffix" ;;
     hr)
       local path_type
+      if [[ "$option" == "nohost" ]]; then
+        printf '%s\n' "apiVersion: gateway.networking.k8s.io/v1" "kind: HTTPRoute" "metadata:" "  name: test-$suffix" "spec:" "  rules:" "  - matches:" "    - path:" "        type: PathPrefix" "        value: /api" "    backendRefs:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1
+        return
+      fi
       case "$option" in
         exact)  path_type="Exact" ;;
         prefix) path_type="PathPrefix" ;;
@@ -180,6 +200,7 @@ apply_option_resource() {        # $1=kind $2=ns $3=host $4=option $5=suffix
         hostregexp)   match="HostRegexp(\`{sub:[a-z-]+}.example.com\`)" ;;
         pathregexp)   match="Host(\`$host\`) && PathRegexp(\`/[a-z]+\`)" ;;
         headersregex) match="Host(\`$host\`) && HeadersRegex(\`X-Auth\`, \`^tok.\`)" ;;
+        nohost)       match="PathPrefix(\`/\`)" ;;
       esac
       printf '%s\n' "apiVersion: traefik.io/v1alpha1" "kind: IngressRoute" "metadata:" "  name: test-$suffix" "spec:" "  routes:" "  - match: $match" "    kind: Rule" "    services:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
   esac

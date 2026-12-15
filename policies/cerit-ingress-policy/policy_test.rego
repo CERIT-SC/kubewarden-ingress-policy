@@ -1175,9 +1175,10 @@ review_httproute_regex_path := {
 }
 
 # --- Regex matchers rejected even with empty inventory ---
+# HostRegexp alone violates twice: not whitelisted AND claims no host
 test_traefik_hostregexp_rejected if {
 	res := violation with input as review_traefik_hostregexp with data.inventory as {}
-	count(res) == 1
+	count(res) == 2
 }
 
 test_traefik_pathregexp_rejected if {
@@ -1444,18 +1445,263 @@ test_ingress_vs_traefik_spaced_inventory_rejected if {
 }
 
 # --- Unparsable Host() claims fail closed even without any conflict ---
+# twice each: unparsable claim AND no host claim at all
 test_traefik_unparsable_host_rejected if {
 	res := violation with input as review_traefik_unparsable with data.inventory as {}
-	count(res) == 1
+	count(res) == 2
 }
 
 test_traefik_empty_host_rejected if {
 	res := violation with input as review_traefik_empty_host with data.inventory as {}
-	count(res) == 1
+	count(res) == 2
 }
 
 # --- Wildcard must respect the label boundary ---
 test_ingress_wildcard_vs_partial_suffix_allowed if {
 	res := violation with input as review_ingress_wildcard with data.inventory as inventory_ingress_partial_suffix
+	count(res) == 0
+}
+
+# =============================================================================
+# SECTION 12: TESTS - HOST CLAIM REQUIRED (catch-all protection)
+# Hostless sub-objects serve every domain while staying invisible to the
+# conflict detection - denied for every kind regardless of namespace/Rancher
+# project. Multiple host claims per resource stay allowed.
+# =============================================================================
+
+# --- Ingress ---
+review_ingress_no_host := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_mixed_host := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [
+				{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}},
+				{"http": {"paths": [{"path": "/"}]}},
+			]},
+		},
+	},
+}
+
+review_ingress_empty_rules := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": []},
+		},
+	},
+}
+
+review_ingress_two_hosts := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [
+				{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}},
+				{"host": "web.example.com", "http": {"paths": [{"path": "/"}]}},
+			]},
+		},
+	},
+}
+
+# --- Gateway ---
+review_gateway_no_host := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1", "kind": "Gateway"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"gatewayClassName": "nginx", "listeners": [
+				{"name": "http", "port": 80, "protocol": "HTTP"},
+			]},
+		},
+	},
+}
+
+review_gateway_mixed_hosts := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1", "kind": "Gateway"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"gatewayClassName": "nginx", "listeners": [
+				{"name": "http", "port": 80, "protocol": "HTTP", "hostname": "app.example.com"},
+				{"name": "wild", "port": 8080, "protocol": "HTTP"},
+			]},
+		},
+	},
+}
+
+review_gateway_empty_listeners := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1", "kind": "Gateway"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"gatewayClassName": "nginx", "listeners": []},
+		},
+	},
+}
+
+# --- HTTPRoute ---
+review_httproute_no_hostnames := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1", "kind": "HTTPRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/"}}]}]},
+		},
+	},
+}
+
+review_httproute_empty_hostnames := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1", "kind": "HTTPRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {
+				"hostnames": [],
+				"rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/"}}]}],
+			},
+		},
+	},
+}
+
+# --- IngressRoute ---
+review_traefik_no_host := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "PathPrefix(`/`)"}]},
+		},
+	},
+}
+
+review_traefik_mixed_hosts := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [
+				{"match": "Host(`app.example.com`)"},
+				{"match": "PathPrefix(`/`)"},
+			]},
+		},
+	},
+}
+
+review_traefik_empty_routes := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": []},
+		},
+	},
+}
+
+# --- Hostless INVENTORY objects (created before the policy rollout) ---
+# Option A denies hostless INPUT; such objects must still conflict with
+# nothing (that would be option B - "no host claims everything")
+inventory_ingress_hostless := {
+	"namespace": {"tenant-a": {"networking.k8s.io/v1": {"Ingress": {"ing-hostless": {
+		"metadata": {"name": "ing-hostless", "namespace": "tenant-a"},
+		"spec": {"rules": [{"http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+}
+
+inventory_traefik_hostless := {
+	"namespace": {"tenant-a": {"traefik.io/v1alpha1": {"IngressRoute": {"ir-hostless": {
+		"metadata": {"name": "ir-hostless", "namespace": "tenant-a"},
+		"spec": {"routes": [{"match": "PathPrefix(`/`)"}]},
+	}}}}},
+}
+
+# --- Denied for every kind, empty list included ---
+test_ingress_no_host_rejected if {
+	res := violation with input as review_ingress_no_host with data.inventory as {}
+	count(res) == 1
+}
+
+test_ingress_mixed_host_rejected if {
+	res := violation with input as review_ingress_mixed_host with data.inventory as {}
+	count(res) == 1
+}
+
+test_ingress_empty_rules_rejected if {
+	res := violation with input as review_ingress_empty_rules with data.inventory as {}
+	count(res) == 1
+}
+
+test_gateway_no_host_rejected if {
+	res := violation with input as review_gateway_no_host with data.inventory as {}
+	count(res) == 1
+}
+
+test_gateway_mixed_hosts_rejected if {
+	res := violation with input as review_gateway_mixed_hosts with data.inventory as {}
+	count(res) == 1
+}
+
+test_gateway_empty_listeners_rejected if {
+	res := violation with input as review_gateway_empty_listeners with data.inventory as {}
+	count(res) == 1
+}
+
+test_httproute_no_hostnames_rejected if {
+	res := violation with input as review_httproute_no_hostnames with data.inventory as {}
+	count(res) == 1
+}
+
+test_httproute_empty_hostnames_rejected if {
+	res := violation with input as review_httproute_empty_hostnames with data.inventory as {}
+	count(res) == 1
+}
+
+test_traefik_no_host_rejected if {
+	res := violation with input as review_traefik_no_host with data.inventory as {}
+	count(res) == 1
+}
+
+test_traefik_mixed_hosts_rejected if {
+	res := violation with input as review_traefik_mixed_hosts with data.inventory as {}
+	count(res) == 1
+}
+
+test_traefik_empty_routes_rejected if {
+	res := violation with input as review_traefik_empty_routes with data.inventory as {}
+	count(res) == 1
+}
+
+# --- Denied regardless of Rancher project ---
+test_ingress_no_host_rejected_in_project if {
+	res := violation with input as review_ingress_no_host with data.inventory as inventory_project_same
+	count(res) == 1
+}
+
+# --- Multiple host claims stay allowed ---
+test_ingress_multi_host_allowed if {
+	res := violation with input as review_ingress_two_hosts with data.inventory as {}
+	count(res) == 0
+}
+
+# --- Hostless inventory objects conflict with nothing (A, not B) ---
+test_ingress_vs_hostless_inventory_allowed if {
+	res := violation with input as review_ingress with data.inventory as inventory_ingress_hostless
+	count(res) == 0
+}
+
+test_traefik_vs_hostless_inventory_allowed if {
+	res := violation with input as review_traefik_simple with data.inventory as inventory_traefik_hostless
 	count(res) == 0
 }

@@ -14,6 +14,7 @@ In addition, it rejects regex-based routing matchers, which could otherwise slip
 - **Allows conflicts within the same namespace** - namespace administrators manage their own resources
 - **Allows conflicts across namespaces of the same Rancher project** - the project membership is read from the `field.cattle.io/projectId` namespace label
 - Regex matchers are rejected - Traefik match expressions may use only the `Host`, `Path` and `PathPrefix` whitelist, HTTPRoute must not use the `RegularExpression` path match type
+- **Every rule/listener/route must claim a host** - hostless (catch-all) claims serve every domain while staying invisible to the conflict detection and are denied for all kinds, regardless of namespace or Rancher project
 
 > [!WARNING]
 > Although asterisk acts as wildcard for **only one level** of a domain name, the policy **detects conflicts even for multi-level** subdomains. E.g.:
@@ -79,12 +80,25 @@ Conflict detection can only reason about **literal** hostnames - a regex-based m
 
 | Kind | Option | Result |
 |------|--------|--------|
-| IngressRoute | `Host()`, `Path()`, `PathPrefix()` match functions | Allowed |
+| IngressRoute | `Host()`, `Path()`, `PathPrefix()` match functions | Allowed (a `Host()` claim is still required in every route, see below) |
 | IngressRoute | any other match function (`HostRegexp`, `PathRegexp`, `HeadersRegex`, ...) | Denied |
 | HTTPRoute | path match type `Exact` or `PathPrefix` (default) | Allowed |
 | HTTPRoute | path match type `RegularExpression` | Denied |
 
 The host fields of the other kinds (`Ingress.spec.rules[].host`, `Gateway.spec.listeners[].hostname`, `HTTPRoute.spec.hostnames[]`) are validated by the API server as DNS names or wildcards, so a regex cannot be stored there.
+
+## Host Claims (No Catch-Alls)
+
+A resource (or a single rule/listener/route of it) that claims **no host** matches every hostname at the proxy while the conflict detection has nothing to compare it against - it can squat all yet-unclaimed domains of the cluster undetected. Therefore every reviewed resource must name a host everywhere; multiple host claims per resource are fine:
+
+| Kind | Denied when |
+|------|-------------|
+| Ingress | a `spec.rules[]` entry has no `host` (or the list is empty) |
+| Gateway | a `spec.listeners[]` entry has no `hostname` (or the list is empty) |
+| HTTPRoute | `spec.hostnames` is missing or empty |
+| IngressRoute | a route's match expression contains no (extractable) `Host()` matcher |
+
+Unlike conflicts, this denial is **unconditional** - same-namespace and Rancher project skips do not apply. Hostless objects created before the policy was deployed conflict with nothing (they are reported by background audit only).
 
 ## Same Namespace Behavior
 
