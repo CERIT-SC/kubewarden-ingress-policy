@@ -45,7 +45,7 @@ declare -a SCENARIOS=(
   "wildcard-sub                 *.foo.example.com     app.foo.example.com       allow   same"
   "wildcard-sub-r             app.foo.example.com       *.foo.example.com       allow   same"
   # Allow cases (always allowed regardless of namespace)
-  "wildcard-host                    *.example.com           example.com         allow   cross"
+  "wildcard-host                    *.example.com             example.com       allow   cross"
   "wildcard-host-r                    example.com           *.example.com       allow   cross"
   "wildcard-diff                *.app.example.com     *.other.example.com       allow   cross"
   "same-host-sub                  app.example.com     sub.app.example.com       allow   cross"
@@ -100,7 +100,9 @@ apply_resource() {               # $1=kind $2=ns $3=host $4=suffix
     ing) SUFFIX="$suffix" TEST_HOST="$host" TEST_PATH="/" envsubst <  "$INGRESS_TEMPLATE" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
     gw)  SUFFIX="$suffix" TEST_HOST="$host"                   envsubst <  "$GATEWAY_TEMPLATE" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
     hr)  SUFFIX="$suffix" TEST_HOST="$host" TEST_PATH="/" envsubst < "$HTTROUTE_TEMPLATE" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
-    ir)  local match="Host(\`$host\`)"; printf '%s\n' "apiVersion: traefik.io/v1alpha1" "kind: IngressRoute" "metadata:" "  name: test-$suffix" "spec:" "  routes:" "  - match: $match" "    kind: Rule" "    services:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+    ir)  # a full match expression can be passed instead of a plain host
+         local match="$host"; [[ "$match" == 'Host('* ]] || match="Host(\`$host\`)"
+         printf '%s\n' "apiVersion: traefik.io/v1alpha1" "kind: IngressRoute" "metadata:" "  name: test-$suffix" "spec:" "  routes:" "  - match: $match" "    kind: Rule" "    services:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
   esac
 }
 
@@ -279,6 +281,27 @@ for project_case in "${PROJECT_CASES[@]}"; do
   run_project_test "$name" "$proj_a" "$proj_b" "$expect"
 done
 clean_projects
+echo
+
+echo "--- host claim normalization (host case, matcher formatting) ---"
+# The same host in a different form must still be recognized as a conflict:
+# hostnames are case-insensitive and the match expression may carry whitespace
+# the policy parser must tolerate. The API server forces lowercase hosts on
+# ing/gw/hr, so only an IngressRoute can claim a mixed-case/spaced host - and
+# it must collide with every kind, whichever side of the pair it is on.
+run_test "ir-case-mixed-b"    ing        "app.example.com"     ir     'Host(`App.Example.com`)'  deny cross
+run_test "ir-case-mixed-a"     ir  'Host(`App.Example.com`)'  ing           "app.example.com"    deny cross
+run_test "ir-case-upper-gw-b"  gw        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'  deny cross
+run_test "ir-case-upper-gw-a"  ir  'Host(`APP.EXAMPLE.COM`)'   gw           "app.example.com"    deny cross
+run_test "ir-case-mixed-hr-b"  hr        "app.example.com"     ir     'Host(`App.Example.com`)'  deny cross
+run_test "ir-case-mixed-hr-a"  ir  'Host(`App.Example.com`)'   hr           "app.example.com"    deny cross
+run_test "ir-case-upper-ir-b"  ir        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'  deny cross
+# case-insensitive wildcard overlap (only expressible with the ir side cased)
+run_test "ir-case-wild-ir"     ir      "*.foo.example.com"     ir 'Host(`app.FOO.example.com`)'  deny cross
+run_test "ir-spaced-b"        ing        "app.example.com"     ir    'Host( `app.example.com` )' deny cross
+run_test "ir-spaced-a"         ir 'Host( `app.example.com` )' ing           "app.example.com"    deny cross
+# Regression guard (passes already): conflict in the 2nd Host() of a multi-host match
+run_test "ir-multi-host-b"    ing        "app.example.com"     ir     'Host(`web.example.com`) || Host(`app.example.com`)' deny cross
 echo
 
 declare -a KINDS=( "ing:Ingress" "gw:Gateway" "hr:HTTPRoute" "ir:IngressRoute" )

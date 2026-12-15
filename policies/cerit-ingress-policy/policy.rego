@@ -33,37 +33,56 @@ input_is_traefik_ingressroute := true if {
 # TRAEFIK MATCH EXPRESSION PARSING
 # =============================================================================
 
-# Extract all hosts from Traefik match expressions
-# Pattern: Host(`value`)
-traefik_host_pattern := "Host\\(`([^`]+)`\\)"
+# Extract all hosts from a Traefik match expression
+# Pattern: Host(`value`), whitespace around the quoted value is valid Traefik
+# tree syntax and must not hide a host claim from the policy
+traefik_host_pattern := "Host\\(\\s*`([^`]+)`\\s*\\)"
 
-input_traefik_hosts[host] if {
-	input_is_traefik_ingressroute
-	route := input.review.object.spec.routes[_]
-	matches := regex.find_all_string_submatch_n(traefik_host_pattern, route.match, -1)
-	host := matches[_][1]
-}
+# Single extraction point for both the reviewed object and the inventory;
+# hostnames are case-insensitive and Traefik match strings are not
+# API-validated, so every extracted host is normalized to lowercase here
+traefik_hosts(match_expr) := [lower(m[1]) |
+	m := regex.find_all_string_submatch_n(traefik_host_pattern, match_expr, -1)[_]
+]
 
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
 
-# Host conflict detection with wildcard and multi-level subdomain support
+# Host conflict detection with wildcard and multi-level subdomain support.
+# Hostnames are case-insensitive - hosts extracted from Traefik match strings
+# are already lowercased, the lower() here also covers inventory hosts that
+# were stored by older (less strict) API validation.
 host_conflict(host1, host2) := true if {
-	host1 == host2
-} else := true if {
-	startswith(host1, "*.")
-	not startswith(host2, "*.")
-	endswith(host2, trim_prefix(host1, "*."))
-	count(split(host2, ".")) > count(split(trim_prefix(host1, "*."), "."))
-} else := true if {
-	startswith(host2, "*.")
-	not startswith(host1, "*.")
-	endswith(host1, trim_prefix(host2, "*."))
-	count(split(host1, ".")) > count(split(trim_prefix(host2, "*."), "."))
+	hosts_overlap(lower(host1), lower(host2))
 } else := false
 
-# Skip same namespace (allow conflicts within namespace)
+# Both arguments are lowercase (see host_conflict)
+hosts_overlap(h1, h2) if {
+	h1 == h2
+} else if {
+	startswith(h1, "*.")
+	not startswith(h2, "*.")
+	suffix := trim_prefix(h1, "*.")
+	# a label boundary is required: "*.example.com" does not cover "xnotexample.com"
+	endswith(h2, concat("", [".", suffix]))
+	count(split(h2, ".")) > count(split(suffix, "."))
+} else if {
+	startswith(h2, "*.")
+	not startswith(h1, "*.")
+	suffix := trim_prefix(h2, "*.")
+	endswith(h1, concat("", [".", suffix]))
+	count(split(h1, ".")) > count(split(suffix, "."))
+}
+
+# Skip same namespace (allow conflicts within namespace). Either location may
+# be the only populated one: review.namespace is authoritative (the metadata
+# namespace can be empty on "kubectl -n"), the metadata one covers requests
+# without the top-level field.
+skip_same_namespace(ns1, review) if {
+	review.namespace == ns1
+}
+
 skip_same_namespace(ns1, review) if {
 	review.object.metadata.namespace == ns1
 }
@@ -98,6 +117,17 @@ violation contains {"msg": msg} if {
 	fname := matches[_][1]
 	not allowed_traefik_functions[fname]
 	msg := sprintf("ingressroute match function <%v> is not allowed, only Host, Path and PathPrefix may be used", [fname])
+}
+
+# The whitelist above leaves only Host, Path and PathPrefix, so a Host( call
+# whose argument the extractor cannot read (e.g. Host("x"), Host(``)) would
+# silently claim no host - reject it instead (fail closed).
+violation contains {"msg": msg} if {
+	input_is_traefik_ingressroute
+	route := input.review.object.spec.routes[_]
+	regex.match("Host\\(", route.match)
+	count(traefik_hosts(route.match)) == 0
+	msg := sprintf("ingressroute match <%v> uses a Host() matcher whose host cannot be extracted", [route.match])
 }
 
 violation contains {"msg": msg} if {
@@ -220,8 +250,7 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
-	matches := regex.find_all_string_submatch_n(traefik_host_pattern, route.match, -1)
-	inp_host := matches[_][1]
+	inp_host := traefik_hosts(route.match)[_]
 	other := data.inventory.namespace[ns]["networking.k8s.io/v1"].Ingress[name]
 	inv_host := other.spec.rules[_].host
 	host_conflict(inp_host, inv_host)
@@ -233,8 +262,7 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
-	matches := regex.find_all_string_submatch_n(traefik_host_pattern, route.match, -1)
-	inp_host := matches[_][1]
+	inp_host := traefik_hosts(route.match)[_]
 	gw := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].Gateway[name]
 	inv_host := gw.spec.listeners[_].hostname
 	host_conflict(inp_host, inv_host)
@@ -246,8 +274,7 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
-	matches := regex.find_all_string_submatch_n(traefik_host_pattern, route.match, -1)
-	inp_host := matches[_][1]
+	inp_host := traefik_hosts(route.match)[_]
 	other := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].HTTPRoute[name]
 	inv_host := other.spec.hostnames[_]
 	host_conflict(inp_host, inv_host)
@@ -259,12 +286,9 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
-	matches := regex.find_all_string_submatch_n(traefik_host_pattern, route.match, -1)
-	inp_host := matches[_][1]
+	inp_host := traefik_hosts(route.match)[_]
 	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
-	inv_match := other.spec.routes[_].match
-	inv_matches := regex.find_all_string_submatch_n(traefik_host_pattern, inv_match, -1)
-	inv_host := inv_matches[_][1]
+	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
 	msg := sprintf("ingressroute host <%v> conflicts with an existing ingressroute", [inp_host])
@@ -279,9 +303,7 @@ violation contains {"msg": msg} if {
 	input_is_ingress
 	inp_host := input.review.object.spec.rules[_].host
 	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
-	inv_match := other.spec.routes[_].match
-	inv_matches := regex.find_all_string_submatch_n(traefik_host_pattern, inv_match, -1)
-	inv_host := inv_matches[_][1]
+	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
 	msg := sprintf("ingress host <%v> conflicts with an existing ingressroute", [inp_host])
@@ -292,9 +314,7 @@ violation contains {"msg": msg} if {
 	input_is_gateway
 	inp_host := input.review.object.spec.listeners[_].hostname
 	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
-	inv_match := other.spec.routes[_].match
-	inv_matches := regex.find_all_string_submatch_n(traefik_host_pattern, inv_match, -1)
-	inv_host := inv_matches[_][1]
+	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
 	msg := sprintf("gateway host <%v> conflicts with an existing ingressroute", [inp_host])
@@ -305,9 +325,7 @@ violation contains {"msg": msg} if {
 	input_is_httproute
 	inp_host := input.review.object.spec.hostnames[_]
 	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
-	inv_match := other.spec.routes[_].match
-	inv_matches := regex.find_all_string_submatch_n(traefik_host_pattern, inv_match, -1)
-	inv_host := inv_matches[_][1]
+	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
 	msg := sprintf("httproute host <%v> conflicts with an existing ingressroute", [inp_host])

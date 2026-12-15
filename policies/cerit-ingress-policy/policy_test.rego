@@ -1322,3 +1322,140 @@ test_ingress_cross_ns_input_unlabeled_rejected if {
 	res := violation with input as review_ingress_project_a with data.inventory as inventory_project_input_unlabeled
 	count(res) == 1
 }
+
+# =============================================================================
+# SECTION 11: TESTS - HOST CLAIM NORMALIZATION (host case, matcher whitespace)
+# Hostnames are case-insensitive and Traefik match strings may carry
+# whitespace; only the match string escapes the API server's lowercase
+# validation, so hosts extracted from it must be normalized on both sides.
+# =============================================================================
+
+# --- Inputs with non-normalized Traefik match expressions ---
+review_traefik_mixed_case := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`App.Example.com`)"}]},
+		},
+	},
+}
+
+review_traefik_upper := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`APP.EXAMPLE.COM`)"}]},
+		},
+	},
+}
+
+# whitespace around the quoted host is valid Traefik tree syntax
+review_traefik_spaced := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host( `app.example.com` )"}]},
+		},
+	},
+}
+
+# Host() the extractor cannot read (the whitelist passes it) - must not
+# silently claim no host
+review_traefik_unparsable := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(\"app.example.com\")"}]},
+		},
+	},
+}
+
+review_traefik_empty_host := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(``)"}]},
+		},
+	},
+}
+
+# --- Inventory with non-normalized hosts ---
+inventory_traefik_upper := {
+	"namespace": {"tenant-a": {"traefik.io/v1alpha1": {"IngressRoute": {"ir-upper": {
+		"metadata": {"name": "ir-upper", "namespace": "tenant-a"},
+		"spec": {"routes": [{"match": "Host(`APP.EXAMPLE.COM`)"}]},
+	}}}}},
+}
+
+inventory_traefik_spaced := {
+	"namespace": {"tenant-a": {"traefik.io/v1alpha1": {"IngressRoute": {"ir-spaced": {
+		"metadata": {"name": "ir-spaced", "namespace": "tenant-a"},
+		"spec": {"routes": [{"match": "Host( `app.example.com` )"}]},
+	}}}}},
+}
+
+# ends with "example.com" but NOT on a label boundary
+inventory_ingress_partial_suffix := {
+	"namespace": {"tenant-a": {"networking.k8s.io/v1": {"Ingress": {"ing-notexample": {
+		"metadata": {"name": "ing-notexample", "namespace": "tenant-a"},
+		"spec": {"rules": [{"host": "foo.notexample.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+}
+
+# --- Mixed-case / spaced claims collide with every kind, from either side ---
+test_traefik_mixed_case_vs_ingress_rejected if {
+	res := violation with input as review_traefik_mixed_case with data.inventory as inventory_ingress
+	count(res) == 1
+}
+
+test_traefik_upper_vs_gateway_rejected if {
+	res := violation with input as review_traefik_upper with data.inventory as inventory_gateway
+	count(res) == 1
+}
+
+test_traefik_mixed_case_vs_httproute_rejected if {
+	res := violation with input as review_traefik_mixed_case with data.inventory as inventory_httproute
+	count(res) == 1
+}
+
+test_traefik_mixed_case_vs_traefik_rejected if {
+	res := violation with input as review_traefik_mixed_case with data.inventory as inventory_traefik
+	count(res) == 1
+}
+
+test_traefik_spaced_vs_ingress_rejected if {
+	res := violation with input as review_traefik_spaced with data.inventory as inventory_ingress
+	count(res) == 1
+}
+
+test_ingress_vs_traefik_upper_inventory_rejected if {
+	res := violation with input as review_ingress with data.inventory as inventory_traefik_upper
+	count(res) == 1
+}
+
+test_ingress_vs_traefik_spaced_inventory_rejected if {
+	res := violation with input as review_ingress with data.inventory as inventory_traefik_spaced
+	count(res) == 1
+}
+
+# --- Unparsable Host() claims fail closed even without any conflict ---
+test_traefik_unparsable_host_rejected if {
+	res := violation with input as review_traefik_unparsable with data.inventory as {}
+	count(res) == 1
+}
+
+test_traefik_empty_host_rejected if {
+	res := violation with input as review_traefik_empty_host with data.inventory as {}
+	count(res) == 1
+}
+
+# --- Wildcard must respect the label boundary ---
+test_ingress_wildcard_vs_partial_suffix_allowed if {
+	res := violation with input as review_ingress_wildcard with data.inventory as inventory_ingress_partial_suffix
+	count(res) == 0
+}
