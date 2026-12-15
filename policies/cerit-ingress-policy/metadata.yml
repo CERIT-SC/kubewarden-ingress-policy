@@ -26,6 +26,8 @@ contextAwareResources:
     kind: HTTPRoute
   - apiVersion: traefik.io/v1alpha1
     kind: IngressRoute
+  - apiVersion: v1
+    kind: Namespace
 executionMode: gatekeeper
 backgroundAudit: true
 annotations:
@@ -35,7 +37,7 @@ annotations:
 #  io.kubewarden.policy.ociUrl:
   io.kubewarden.policy.title: cerit-ingress-policy
   io.kubewarden.policy.version: 1.0.0
-  io.kubewarden.policy.description: Requires all Ingress, Gateway, HTTPRoute and IngressRoute hosts to be unique across resource types and namespaces (URL paths are not evaluated)
+  io.kubewarden.policy.description: Requires all Ingress, Gateway, HTTPRoute and IngressRoute hosts to be unique across resource types, namespaces and Rancher projects (URL paths are not evaluated)
   io.kubewarden.policy.author: Kubewarden developers <cncf-kubewarden-maintainers@lists.cncf.io>
   io.kubewarden.policy.url: https://github.com/CERIT-SC/kubewarden-ingress-policy
   io.kubewarden.policy.source: https://github.com/CERIT-SC/kubewarden-ingress-policy

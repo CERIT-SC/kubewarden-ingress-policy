@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  # NOTE: the Rancher project label (field.cattle.io/projectId) is deliberately
+  # NOT part of this template - envsubst cannot omit a key conditionally and an
+  # empty label value would count as a real project. The test script sets and
+  # removes the label with kubectl label instead.
+  name: $NS_NAME

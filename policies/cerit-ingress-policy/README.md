@@ -1,6 +1,6 @@
 # cerit-ingress-policy Policy
 
-This policy prevents the creation of Ingress, Gateway, HTTPRoute, and Traefik IngressRoute resources that have host rules conflicting with existing routing resources in **other namespaces**.
+This policy prevents the creation of Ingress, Gateway, HTTPRoute, and Traefik IngressRoute resources that have host rules conflicting with existing routing resources in **other namespaces**. Namespaces belonging to the same [Rancher project](#rancher-project-grouping) are treated as a single namespace.
 
 In addition, it rejects regex-based routing matchers, which could otherwise slip through the conflict detection unseen (see [Matcher Whitelist](#matcher-whitelist-no-regex-matchers)).
 
@@ -12,6 +12,7 @@ In addition, it rejects regex-based routing matchers, which could otherwise slip
 - URL paths are **not evaluated** - a conflicting host is denied regardless of the paths (or `PathPrefix`es) used
 - Cross-resource type conflict detection (e.g., Ingress vs Gateway, IngressRoute vs HTTPRoute)
 - **Allows conflicts within the same namespace** - namespace administrators manage their own resources
+- **Allows conflicts across namespaces of the same Rancher project** - the project membership is read from the `field.cattle.io/projectId` namespace label
 - Regex matchers are rejected - Traefik match expressions may use only the `Host`, `Path` and `PathPrefix` whitelist, HTTPRoute must not use the `RegularExpression` path match type
 
 > [!WARNING]
@@ -41,6 +42,11 @@ attribute of the `ClusterAdmissionPolicy`.
 
 Context aware policies cannot be deployed using the `AdmissionPolicy`
 custom resource.
+
+Besides the routing kinds, the policy also reads `Namespace` objects (cluster-scoped)
+to resolve the [Rancher project](#rancher-project-grouping) of a namespace, so
+`v1/Namespace` has to be listed in `contextAwareResources` and the policy-server
+service account needs `get/list/watch` on `namespaces`.
 
 Refer to the [context aware documentation](https://docs.kubewarden.io/explanations/context-aware-policies)
 for more details.
@@ -82,7 +88,7 @@ The host fields of the other kinds (`Ingress.spec.rules[].host`, `Gateway.spec.l
 
 ## Same Namespace Behavior
 
-**Conflicts within the same namespace are allowed.** This policy only detects conflicts across different namespaces. Within a single namespace, it is the responsibility of the namespace administrator to manage resource conflicts.
+**Conflicts within the same namespace are allowed.** This policy only detects conflicts across namespaces that do not share a [Rancher project](#rancher-project-grouping). Within a single namespace, it is the responsibility of the namespace administrator to manage resource conflicts.
 
 | Scenario | Namespace | Result |
 |----------|-----------|--------|
@@ -90,6 +96,19 @@ The host fields of the other kinds (`Ingress.spec.rules[].host`, `Gateway.spec.l
 | `app.example.com` vs `app.example.com` | Same | Allowed |
 | `*.example.com` vs `app.example.com` | Different | Denied |
 | `*.example.com` vs `app.example.com` | Same | Allowed |
+
+## Rancher Project Grouping
+
+Rancher groups namespaces into projects and maintains the label `field.cattle.io/projectId` on every namespace object (the value has the form `<cluster-id>:<project-id>`, only its equality matters). When the incoming resource and the conflicting existing resource live in namespaces carrying the **same** label value, the conflict is skipped - namespaces of one Rancher project behave like a single namespace.
+
+| Scenario | Result |
+|----------|--------|
+| Same namespace | Allowed |
+| Different namespaces, same `field.cattle.io/projectId` | Allowed |
+| Different namespaces, different projects | Denied |
+| Any of the namespaces without the label | Denied (not grouped, its own project) |
+
+The same-namespace rule is evaluated independently of the label, so on clusters without Rancher (or before the `Namespace` context-aware access is granted) the policy behaves exactly as a namespace-only policy.
 
 ## Traefik Match Expression Syntax
 

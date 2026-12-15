@@ -15,6 +15,7 @@ TIME_START=$(date +%s.%N)
 INGRESS_TEMPLATE=ingress-template.yaml
 GATEWAY_TEMPLATE=gateway-template.yaml
 HTTROUTE_TEMPLATE=httproute-template.yaml
+NAMESPACE_TEMPLATE=namespace-template.yaml
 
 # Test scenarios (shared across all suites)
 # Format:
@@ -76,6 +77,21 @@ declare -a OPTION_CASES=(
   # Ingress and Gateway have no regex-capable fields (hosts are API-validated)
   "ing-root-allow         ing root          allow"
   "gw-listener-allow      gw  root          allow"
+)
+
+# Extra cases: Rancher project grouping (same conflicting pair, varying labels)
+# The policy reads the field.cattle.io/projectId label from the namespaces,
+# "-" means the label is not set at all (an empty value would count as grouped).
+# Format:
+#-------------------------------------------------------------------------------
+#  name                     project_a  project_b  expect
+#-------------------------------------------------------------------------------
+declare -a PROJECT_CASES=(
+  "proj-same-allow          p-aaa      p-aaa      allow"
+  "proj-diff-deny           p-aaa      p-bbb      deny"
+  "proj-a-unlabeled-deny    -          p-aaa      deny"
+  "proj-b-unlabeled-deny    p-aaa      -          deny"
+  "proj-none-unlabeled-deny -          -          deny"
 )
 
 apply_resource() {               # $1=kind $2=ns $3=host $4=suffix
@@ -186,17 +202,66 @@ run_option_test() {              # $1=name $2=kind $3=option $4=expect
   delete_resource "$kind" "$NS_A" "test-opt"
 }
 
+apply_namespace() {                # $1=name
+  NS_NAME="$1" envsubst < "$NAMESPACE_TEMPLATE" | kubectl apply -f - >/dev/null 2>&1
+}
+
+set_project() {                    # $1=ns $2=project id, "-" removes the label
+  local ns=$1 project=$2
+  if [ "$project" = "-" ]; then
+    kubectl label namespace "$ns" field.cattle.io/projectId-        >/dev/null 2>&1
+  else
+    kubectl label namespace "$ns" "field.cattle.io/projectId=$project" --overwrite >/dev/null 2>&1
+  fi
+}
+
+clean_projects() {
+  set_project "$NS_A" "-"
+  set_project "$NS_B" "-"
+}
+
+run_project_test() {               # $1=name $2=project_a $3=project_b $4=expect
+  local name=$1 proj_a=$2 proj_b=$3 expect=$4
+  local host=proj.example.com
+  delete_resource ing "$NS_A" "test-first"
+  delete_resource ing "$NS_B" "test-second"
+
+  set_project "$NS_A" "$proj_a"
+  set_project "$NS_B" "$proj_b"
+
+  if ! apply_resource ing "$NS_A" "$host" "first"; then
+    printf "\033[31mFAIL\033[0m %s: fail also for ns A (expected OK)\n" "$name"
+    FAIL=$((FAIL+1)); clean_projects; return
+  fi
+
+  apply_resource ing "$NS_B" "$host" "second"
+  local rc=$?
+
+  if { [ "$expect" = deny ] && [ $rc -ne 0 ]; } || \
+     { [ "$expect" = allow ] && [ $rc -eq 0 ]; }; then
+    printf "\033[32mPASS\033[0m %s \t(projects: %s / %s)\n" "$name" "$proj_a" "$proj_b"
+    PASS=$((PASS+1))
+  else
+    printf "\033[31mFAIL\033[0m %s \t(projects: %s / %s: expected %s)\n" "$name" "$proj_a" "$proj_b" "$expect"
+    FAIL=$((FAIL+1))
+  fi
+  delete_resource ing "$NS_A" "test-first"
+  delete_resource ing "$NS_B" "test-second"
+  clean_projects
+}
+
 clean_exit() {
   clean_all
+  clean_projects
   exit 0
 }
 
 trap 'echo "SIGTERM received. Cleaning namespaces..."; clean_exit' TERM
 trap 'echo "SIGINT received. Cleaning namespaces..."; clean_exit' INT
 
-# Setup namespaces
-kubectl get ns "$NS_A" >/dev/null 2>&1 || kubectl create ns "$NS_A" >/dev/null
-kubectl get ns "$NS_B" >/dev/null 2>&1 || kubectl create ns "$NS_B" >/dev/null
+# Setup namespaces (from the namespace template)
+apply_namespace "$NS_A"
+apply_namespace "$NS_B"
 
 echo "=== Testing cerit-cross-traefik ==="
 echo
@@ -206,6 +271,14 @@ for option_case in "${OPTION_CASES[@]}"; do
   read -r name kind option expect <<< "$option_case"
   run_option_test "$name" "$kind" "$option" "$expect"
 done
+echo
+
+echo "--- rancher project grouping ---"
+for project_case in "${PROJECT_CASES[@]}"; do
+  read -r name proj_a proj_b expect <<< "$project_case"
+  run_project_test "$name" "$proj_a" "$proj_b" "$expect"
+done
+clean_projects
 echo
 
 declare -a KINDS=( "ing:Ingress" "gw:Gateway" "hr:HTTPRoute" "ir:IngressRoute" )

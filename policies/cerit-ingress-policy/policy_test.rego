@@ -1200,3 +1200,125 @@ test_httproute_plain_path_allowed if {
 	res := violation with input as review_httproute with data.inventory as {}
 	count(res) == 0
 }
+
+# =============================================================================
+# SECTION 10: TESTS - RANCHER PROJECT GROUPING (cross-namespace, same project)
+# =============================================================================
+
+# --- Inventories with cluster-scoped Namespace objects (project labels) ---
+# The existing ingress lives in tenant-b, both namespaces share one project
+inventory_project_same := {
+	"namespace": {"tenant-b": {"networking.k8s.io/v1": {"Ingress": {"ing-proj-b": {
+		"metadata": {"name": "ing-proj-b", "namespace": "tenant-b"},
+		"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+	"cluster": {"v1": {"Namespace": {
+		"tenant-a": {"metadata": {"name": "tenant-a", "labels": {"field.cattle.io/projectId": "c-m-xxx:p-aaa"}}},
+		"tenant-b": {"metadata": {"name": "tenant-b", "labels": {"field.cattle.io/projectId": "c-m-xxx:p-aaa"}}},
+	}}},
+}
+
+# The same, but tenant-b belongs to a different project
+inventory_project_different := {
+	"namespace": {"tenant-b": {"networking.k8s.io/v1": {"Ingress": {"ing-proj-b": {
+		"metadata": {"name": "ing-proj-b", "namespace": "tenant-b"},
+		"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+	"cluster": {"v1": {"Namespace": {
+		"tenant-a": {"metadata": {"name": "tenant-a", "labels": {"field.cattle.io/projectId": "c-m-xxx:p-aaa"}}},
+		"tenant-b": {"metadata": {"name": "tenant-b", "labels": {"field.cattle.io/projectId": "c-m-xxx:p-bbb"}}},
+	}}},
+}
+
+# The existing namespace is not managed by Rancher (no projectId label)
+inventory_project_unlabeled := {
+	"namespace": {"tenant-b": {"networking.k8s.io/v1": {"Ingress": {"ing-proj-b": {
+		"metadata": {"name": "ing-proj-b", "namespace": "tenant-b"},
+		"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+	"cluster": {"v1": {"Namespace": {
+		"tenant-a": {"metadata": {"name": "tenant-a", "labels": {"field.cattle.io/projectId": "c-m-xxx:p-aaa"}}},
+		"tenant-b": {"metadata": {"name": "tenant-b"}},
+	}}},
+}
+
+# The incoming namespace is not managed by Rancher (no projectId label)
+inventory_project_input_unlabeled := {
+	"namespace": {"tenant-b": {"networking.k8s.io/v1": {"Ingress": {"ing-proj-b": {
+		"metadata": {"name": "ing-proj-b", "namespace": "tenant-b"},
+		"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+	"cluster": {"v1": {"Namespace": {
+		"tenant-a": {"metadata": {"name": "tenant-a"}},
+		"tenant-b": {"metadata": {"name": "tenant-b", "labels": {"field.cattle.io/projectId": "c-m-xxx:p-aaa"}}},
+	}}},
+}
+
+# --- Inputs from tenant-a ---
+review_ingress_project_a := {
+	"review": {
+		"namespace": "tenant-a",
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "tenant-a", "name": "test-new"},
+			"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+# As sent by "kubectl apply -n tenant-a" - namespace is only in the review field
+review_ingress_project_a_bare := {
+	"review": {
+		"namespace": "tenant-a",
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"name": "test-new"},
+			"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_traefik_project_a := {
+	"review": {
+		"namespace": "tenant-a",
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "tenant-a", "name": "test-new"},
+			"spec": {"routes": [{"match": "Host(`app.example.com`)"}]},
+		},
+	},
+}
+
+# --- Same project: cross-namespace conflict allowed ---
+test_ingress_cross_ns_same_project_allowed if {
+	res := violation with input as review_ingress_project_a with data.inventory as inventory_project_same
+	count(res) == 0
+}
+
+test_traefik_cross_ns_same_project_allowed if {
+	res := violation with input as review_traefik_project_a with data.inventory as inventory_project_same
+	count(res) == 0
+}
+
+# Object metadata carry no namespace (kubectl -n), matched via review.namespace
+test_ingress_bare_object_ns_same_project_allowed if {
+	res := violation with input as review_ingress_project_a_bare with data.inventory as inventory_project_same
+	count(res) == 0
+}
+
+# --- Different projects: denied as any other cross-namespace conflict ---
+test_ingress_cross_ns_diff_project_rejected if {
+	res := violation with input as review_ingress_project_a with data.inventory as inventory_project_different
+	count(res) == 1
+}
+
+# --- Missing project label: fail closed (own group, cross-ns denied) ---
+test_ingress_cross_ns_unlabeled_ns_rejected if {
+	res := violation with input as review_ingress_project_a with data.inventory as inventory_project_unlabeled
+	count(res) == 1
+}
+
+test_ingress_cross_ns_input_unlabeled_rejected if {
+	res := violation with input as review_ingress_project_a with data.inventory as inventory_project_input_unlabeled
+	count(res) == 1
+}

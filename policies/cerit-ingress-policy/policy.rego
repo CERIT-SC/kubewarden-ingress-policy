@@ -68,6 +68,17 @@ skip_same_namespace(ns1, review) if {
 	review.object.metadata.namespace == ns1
 }
 
+# Rancher groups namespaces into projects; it maintains this label on every
+# namespace object (value: "<cluster-id>:<project-id>")
+rancher_project_label := "field.cattle.io/projectId"
+
+# Skip also namespaces belonging to the same Rancher project (review.namespace
+# is compared, the namespace in the object metadata can be empty on "kubectl -n")
+skip_same_namespace(ns1, review) if {
+	proj := data.inventory.cluster["v1"].Namespace[ns1].metadata.labels[rancher_project_label]
+	proj == data.inventory.cluster["v1"].Namespace[review.namespace].metadata.labels[rancher_project_label]
+}
+
 # =============================================================================
 # VIOLATION RULES - Matcher whitelist (regex matchers are not allowed)
 # Conflict detection can only reason about literal hosts, so IngressRoute match
