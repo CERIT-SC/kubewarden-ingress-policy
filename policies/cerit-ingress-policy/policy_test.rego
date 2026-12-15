@@ -1325,7 +1325,8 @@ test_ingress_cross_ns_input_unlabeled_rejected if {
 }
 
 # =============================================================================
-# SECTION 11: TESTS - HOST CLAIM NORMALIZATION (host case, matcher whitespace)
+# SECTION 11: TESTS - HOST CLAIM NORMALIZATION (host case, matcher whitespace,
+# trailing dot)
 # Hostnames are case-insensitive and Traefik match strings may carry
 # whitespace; only the match string escapes the API server's lowercase
 # validation, so hosts extracted from it must be normalized on both sides.
@@ -1459,6 +1460,82 @@ test_traefik_empty_host_rejected if {
 # --- Wildcard must respect the label boundary ---
 test_ingress_wildcard_vs_partial_suffix_allowed if {
 	res := violation with input as review_ingress_wildcard with data.inventory as inventory_ingress_partial_suffix
+	count(res) == 0
+}
+
+# --- Trailing dot (FQDN form): same domain, only carryable by a match string ---
+review_traefik_trailing_dot := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`app.example.com.`)"}]},
+		},
+	},
+}
+
+review_traefik_wildcard_dot := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`*.example.com.`)"}]},
+		},
+	},
+}
+
+# dotted but a different domain - the dot strip must not fake a conflict
+review_traefik_dot_other := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`notexample.com.`)"}]},
+		},
+	},
+}
+
+inventory_traefik_dot := {
+	"namespace": {"tenant-a": {"traefik.io/v1alpha1": {"IngressRoute": {"ir-dot": {
+		"metadata": {"name": "ir-dot", "namespace": "tenant-a"},
+		"spec": {"routes": [{"match": "Host(`app.example.com.`)"}]},
+	}}}}},
+}
+
+# dotted claim collides with every kind and with a dotted inventory,
+# wildcard in FQDN form collides through the suffix branch too
+test_traefik_trailing_dot_vs_ingress_rejected if {
+	res := violation with input as review_traefik_trailing_dot with data.inventory as inventory_ingress
+	count(res) == 1
+}
+
+test_traefik_trailing_dot_vs_gateway_rejected if {
+	res := violation with input as review_traefik_trailing_dot with data.inventory as inventory_gateway
+	count(res) == 1
+}
+
+test_traefik_trailing_dot_vs_httproute_rejected if {
+	res := violation with input as review_traefik_trailing_dot with data.inventory as inventory_httproute
+	count(res) == 1
+}
+
+test_traefik_trailing_dot_vs_traefik_dot_rejected if {
+	res := violation with input as review_traefik_trailing_dot with data.inventory as inventory_traefik_dot
+	count(res) == 1
+}
+
+test_ingress_vs_traefik_dot_inventory_rejected if {
+	res := violation with input as review_ingress with data.inventory as inventory_traefik_dot
+	count(res) == 1
+}
+
+test_traefik_wildcard_dot_vs_ingress_rejected if {
+	res := violation with input as review_traefik_wildcard_dot with data.inventory as inventory_ingress
+	count(res) == 1
+}
+
+test_traefik_dot_other_host_vs_base_allowed if {
+	res := violation with input as review_traefik_dot_other with data.inventory as inventory_ingress_base
 	count(res) == 0
 }
 

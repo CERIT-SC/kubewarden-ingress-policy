@@ -50,14 +50,19 @@ traefik_hosts(match_expr) := [lower(m[1]) |
 # =============================================================================
 
 # Host conflict detection with wildcard and multi-level subdomain support.
-# Hostnames are case-insensitive - hosts extracted from Traefik match strings
-# are already lowercased, the lower() here also covers inventory hosts that
-# were stored by older (less strict) API validation.
+# Hostnames are case-insensitive and the FQDN form "app.example.com." names
+# the same domain as "app.example.com" - hosts extracted from Traefik match
+# strings are already lowercased, the normalization here also covers inventory
+# hosts that were stored by older (less strict) API validation. The trailing
+# dot can only arrive through a match string, the structured host fields of
+# the other kinds are API-validated and reject it.
+normalize_host(host) := trim_suffix(lower(host), ".")
+
 host_conflict(host1, host2) := true if {
-	hosts_overlap(lower(host1), lower(host2))
+	hosts_overlap(normalize_host(host1), normalize_host(host2))
 } else := false
 
-# Both arguments are lowercase (see host_conflict)
+# Both arguments are normalized: lowercase, no trailing dot (see host_conflict)
 hosts_overlap(h1, h2) if {
 	h1 == h2
 } else if {

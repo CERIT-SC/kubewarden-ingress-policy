@@ -310,19 +310,35 @@ echo "--- host claim normalization (host case, matcher formatting) ---"
 # the policy parser must tolerate. The API server forces lowercase hosts on
 # ing/gw/hr, so only an IngressRoute can claim a mixed-case/spaced host - and
 # it must collide with every kind, whichever side of the pair it is on.
-run_test "ir-case-mixed-b"    ing        "app.example.com"     ir     'Host(`App.Example.com`)'  deny cross
-run_test "ir-case-mixed-a"     ir  'Host(`App.Example.com`)'  ing           "app.example.com"    deny cross
-run_test "ir-case-upper-gw-b"  gw        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'  deny cross
-run_test "ir-case-upper-gw-a"  ir  'Host(`APP.EXAMPLE.COM`)'   gw           "app.example.com"    deny cross
-run_test "ir-case-mixed-hr-b"  hr        "app.example.com"     ir     'Host(`App.Example.com`)'  deny cross
-run_test "ir-case-mixed-hr-a"  ir  'Host(`App.Example.com`)'   hr           "app.example.com"    deny cross
-run_test "ir-case-upper-ir-b"  ir        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'  deny cross
+run_test "ir-case-mixed-b"    ing        "app.example.com"     ir     'Host(`App.Example.com`)'   deny cross
+run_test "ir-case-mixed-a"     ir  'Host(`App.Example.com`)'  ing           "app.example.com"     deny cross
+run_test "ir-case-upper-gw-b"  gw        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'   deny cross
+run_test "ir-case-upper-gw-a"  ir  'Host(`APP.EXAMPLE.COM`)'   gw           "app.example.com"     deny cross
+run_test "ir-case-mixed-hr-b"  hr        "app.example.com"     ir     'Host(`App.Example.com`)'   deny cross
+run_test "ir-case-mixed-hr-a"  ir  'Host(`App.Example.com`)'   hr           "app.example.com"     deny cross
+run_test "ir-case-upper-ir-b"  ir        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'   deny cross
 # case-insensitive wildcard overlap (only expressible with the ir side cased)
-run_test "ir-case-wild-ir"     ir      "*.foo.example.com"     ir 'Host(`app.FOO.example.com`)'  deny cross
-run_test "ir-spaced-b"        ing        "app.example.com"     ir    'Host( `app.example.com` )' deny cross
-run_test "ir-spaced-a"         ir 'Host( `app.example.com` )' ing           "app.example.com"    deny cross
+run_test "ir-case-wild-ir"     ir      "*.foo.example.com"     ir 'Host(`app.FOO.example.com`)'   deny cross
+run_test "ir-spaced-b"        ing        "app.example.com"     ir    'Host( `app.example.com` )'  deny cross
+run_test "ir-spaced-a"         ir 'Host( `app.example.com` )' ing           "app.example.com"     deny cross
 # Regression guard (passes already): conflict in the 2nd Host() of a multi-host match
 run_test "ir-multi-host-b"    ing        "app.example.com"     ir     'Host(`web.example.com`) || Host(`app.example.com`)' deny cross
+# Trailing dot: "app.example.com." (FQDN form) is the same domain as
+# "app.example.com". The API server rejects the dotted form on ing/gw/hr, so
+# only an ir match string can carry it - and it must collide with every kind,
+# whichever side of the pair it is on (same as the case normalization above).
+run_test "ir-dot-ing-b"       ing        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
+run_test "ir-dot-ing-a"        ir  'Host(`app.example.com.`)' ing           "app.example.com"     deny cross
+run_test "ir-dot-gw-b"         gw        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
+run_test "ir-dot-gw-a"         ir  'Host(`app.example.com.`)'  gw           "app.example.com"     deny cross
+run_test "ir-dot-hr-b"         hr        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
+run_test "ir-dot-hr-a"         ir  'Host(`app.example.com.`)'  hr           "app.example.com"     deny cross
+run_test "ir-dot-ir-b"         ir        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
+run_test "ir-dot-ir-a"         ir  'Host(`app.example.com.`)'  ir           "app.example.com"     deny cross
+# FQDN-form wildcard must still overlap its subdomains
+run_test "ir-dot-wild-b"      ing        "app.example.com"     ir       'Host(`*.example.com.`)'  deny cross
+# Guard: stripping the dot must not create a false conflict (label boundary)
+run_test "ir-dot-no-false"    ing            "example.com"     ir      'Host(`notexample.com.`)' allow cross
 echo
 
 declare -a KINDS=( "ing:Ingress" "gw:Gateway" "hr:HTTPRoute" "ir:IngressRoute" )
