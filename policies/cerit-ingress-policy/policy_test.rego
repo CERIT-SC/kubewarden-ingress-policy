@@ -1782,3 +1782,97 @@ test_traefik_vs_hostless_inventory_allowed if {
 	res := violation with input as review_traefik_simple with data.inventory as inventory_traefik_hostless
 	count(res) == 0
 }
+
+# =============================================================================
+# SECTION 13: TESTS - TRAEFIK ROUTER RULE ANNOTATIONS (Ingress)
+# router.rule/matchrule annotations replace the whole host-derived Traefik
+# routing rule; the hosts they name are invisible to spec.rules[].host, so
+# the annotations are denied outright (v2 + v3 prefix, legacy spelling, any
+# value including empty). Annotations that carry no rule stay allowed.
+# =============================================================================
+
+review_ingress_router_rule(v2_prefix, key, value) := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {
+				"namespace": "default", "name": "test",
+				"annotations": {concat("", [v2_prefix, key]): value},
+			},
+			"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_router_rule_annotation := review_ingress_router_rule("traefik.ingress.kubernetes.io/", "router.rule", "Host(`anno.example.com`)")
+
+review_ingress_matchrule_annotation := review_ingress_router_rule("traefik.ingress.kubernetes.io/", "router.matchrule", "Host(`anno.example.com`)")
+
+review_ingress_v3_router_rule_annotation := review_ingress_router_rule("traefik.io/", "router.rule", "Host(`anno.example.com`)")
+
+review_ingress_empty_router_rule_annotation := review_ingress_router_rule("traefik.ingress.kubernetes.io/", "router.rule", "")
+
+# two rule annotations = two violations
+review_ingress_both_rule_annotations := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {
+				"namespace": "default", "name": "test",
+				"annotations": {
+					"traefik.ingress.kubernetes.io/router.rule": "Host(`anno.example.com`)",
+					"traefik.io/router.matchrule": "Host(`anno2.example.com`)",
+				},
+			},
+			"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+# Traefik annotations without a routing rule stay fine
+review_ingress_harmless_annotations := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {
+				"namespace": "default", "name": "test",
+				"annotations": {
+					"traefik.ingress.kubernetes.io/router.tls": "true",
+					"traefik.io/rule.stripping": "/api",
+					"kubernetes.io/ingress.class": "traefik",
+				},
+			},
+			"spec": {"rules": [{"host": "app.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+test_ingress_router_rule_annotation_rejected if {
+	res := violation with input as review_ingress_router_rule_annotation with data.inventory as {}
+	count(res) == 1
+}
+
+test_ingress_matchrule_annotation_rejected if {
+	res := violation with input as review_ingress_matchrule_annotation with data.inventory as {}
+	count(res) == 1
+}
+
+test_ingress_v3_router_rule_annotation_rejected if {
+	res := violation with input as review_ingress_v3_router_rule_annotation with data.inventory as {}
+	count(res) == 1
+}
+
+test_ingress_empty_router_rule_annotation_rejected if {
+	res := violation with input as review_ingress_empty_router_rule_annotation with data.inventory as {}
+	count(res) == 1
+}
+
+test_ingress_both_rule_annotations_rejected if {
+	res := violation with input as review_ingress_both_rule_annotations with data.inventory as {}
+	count(res) == 2
+}
+
+test_ingress_harmless_annotations_allowed if {
+	res := violation with input as review_ingress_harmless_annotations with data.inventory as {}
+	count(res) == 0
+}

@@ -14,6 +14,7 @@ In addition, it rejects regex-based routing matchers, which could otherwise slip
 - **Allows conflicts within the same namespace** - namespace administrators manage their own resources
 - **Allows conflicts across namespaces of the same Rancher project** - the project membership is read from the `field.cattle.io/projectId` namespace label
 - Regex matchers are rejected - Traefik match expressions may use only the `Host`, `Path` and `PathPrefix` whitelist, HTTPRoute must not use the `RegularExpression` path match type
+- Traefik `router.rule`/`router.matchrule` annotations on Ingress are rejected - they replace the routing rule with hosts the policy cannot see
 - **Every rule/listener/route must claim a host** - hostless (catch-all) claims serve every domain while staying invisible to the conflict detection and are denied for all kinds, regardless of namespace or Rancher project
 
 > [!WARNING]
@@ -84,8 +85,11 @@ Conflict detection can only reason about **literal** hostnames - a regex-based m
 | IngressRoute | any other match function (`HostRegexp`, `PathRegexp`, `HeadersRegex`, ...) | Denied |
 | HTTPRoute | path match type `Exact` or `PathPrefix` (default) | Allowed |
 | HTTPRoute | path match type `RegularExpression` | Denied |
+| Ingress | `traefik.io/router.rule`, `.../router.matchrule` and the `traefik.ingress.kubernetes.io/` prefix | Denied |
 
 The host fields of the other kinds (`Ingress.spec.rules[].host`, `Gateway.spec.listeners[].hostname`, `HTTPRoute.spec.hostnames[]`) are validated by the API server as DNS names or wildcards, so a regex cannot be stored there.
+
+The Traefik Ingress provider **replaces** the entire host-derived router rule with a `router.rule`/`router.matchrule` annotation - the hosts it names never appear in the spec and would stay invisible to the conflict detection, so the annotations are denied on presence alone (any value, including empty). Other Traefik annotations (TLS, middlewares, ...) are unaffected; a custom routing rule belongs into an IngressRoute, which the policy reads in full.
 
 ## Host Claims (No Catch-Alls)
 

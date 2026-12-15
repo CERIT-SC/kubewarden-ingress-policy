@@ -142,6 +142,27 @@ violation contains {"msg": msg} if {
 }
 
 # =============================================================================
+# VIOLATION RULES - Traefik router rule annotations (Ingress)
+# The Traefik Ingress provider replaces the whole host-derived router rule
+# with the value of these annotations, so the hosts they name never appear
+# in spec.rules[].host and stay invisible to the conflict detection. The
+# v2 (traefik.ingress.kubernetes.io) and v3 (traefik.io) prefixes and the
+# legacy matchrule spelling are all covered; presence alone is denied, an
+# empty rule routes everything too. Custom rules belong into an
+# IngressRoute, which the policy reads in full.
+# =============================================================================
+
+traefik_router_rule_annotation := "^(traefik\\.ingress\\.kubernetes\\.io|traefik\\.io)/router\\.(rule|matchrule)$"
+
+violation contains {"msg": msg} if {
+	input_is_ingress
+	some anno_name
+	input.review.object.metadata.annotations[anno_name]
+	regex.match(traefik_router_rule_annotation, anno_name)
+	msg := sprintf("ingress annotation <%v> is not allowed, it replaces the Traefik routing rule with hosts invisible to the policy, use an ingressroute for custom rules", [anno_name])
+}
+
+# =============================================================================
 # VIOLATION RULES - Host claim required (catch-all protection)
 # Every rule/listener/route of a reviewed resource must name a host -
 # multiple host claims per resource are fine, an empty one never is. A

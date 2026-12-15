@@ -84,6 +84,13 @@ declare -a OPTION_CASES=(
   "gw-nohost-deny         gw  nohost        deny"
   "hr-nohost-deny         hr  nohost        deny"
   "ir-nohost-deny         ir  nohost        deny"
+  # Traefik Ingress provider: router.rule/matchrule annotations replace the
+  # whole host-derived rule - the hosts they name stay invisible to the spec
+  "ing-anno-routerrule-deny    ing routerrule    deny"
+  "ing-anno-matchrule-deny     ing matchrule     deny"
+  "ing-anno-v3-routerrule-deny ing v3routerrule  deny"
+  # Guard: a Traefik annotation that does not carry a routing rule stays fine
+  "ing-anno-routeranno-allow   ing plainanno     allow"
 )
 
 # Extra cases: Rancher project grouping (same conflicting pair, varying labels)
@@ -176,6 +183,22 @@ apply_option_resource() {        # $1=kind $2=ns $3=host $4=option $5=suffix
           ing) printf '%s\n' "apiVersion: networking.k8s.io/v1" "kind: Ingress" "metadata:" "  name: test-$suffix" "spec:" "  rules:" "  - http:" "      paths:" "      - path: /" "        pathType: Prefix" "        backend:" "          service:" "            name: test" "            port:" "              number: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
           gw)  printf '%s\n' "apiVersion: gateway.networking.k8s.io/v1" "kind: Gateway" "metadata:" "  name: test-$suffix" "spec:" "  gatewayClassName: nginx" "  listeners:" "  - name: http" "    port: 80" "    protocol: HTTP" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
         esac
+        return
+      fi
+      # Traefik replaces the host-derived router rule with these annotations
+      # (v2 prefix, v3 prefix and the legacy matchrule spelling) - the rule
+      # is built with a host that never appears in the spec, the spec itself
+      # stays conflict-free so only the annotation can make this ingress fail
+      if [[ "$option" == "routerrule" || "$option" == "matchrule" ||
+            "$option" == "v3routerrule" || "$option" == "plainanno" ]]; then
+        local anno
+        case "$option" in
+          routerrule)   anno="traefik.ingress.kubernetes.io/router.rule: 'Host(\`anno.example.com\`)'" ;;
+          matchrule)    anno="traefik.ingress.kubernetes.io/router.matchrule: 'Host(\`anno.example.com\`)'" ;;
+          v3routerrule) anno="traefik.io/router.rule: 'Host(\`anno.example.com\`)'" ;;
+          plainanno)    anno="traefik.ingress.kubernetes.io/router.tls: \"true\"" ;;
+        esac
+        printf '%s\n' "apiVersion: networking.k8s.io/v1" "kind: Ingress" "metadata:" "  name: test-$suffix" "  annotations:" "    $anno" "spec:" "  rules:" "  - host: $host" "    http:" "      paths:" "      - path: /" "        pathType: Prefix" "        backend:" "          service:" "            name: test" "            port:" "              number: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1
         return
       fi
       apply_resource "$kind" "$ns" "$host" "$suffix" ;;
