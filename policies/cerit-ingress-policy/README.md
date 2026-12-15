@@ -1,0 +1,112 @@
+# cerit-ingress-policy Policy
+
+This policy prevents the creation of Ingress, Gateway, HTTPRoute, and Traefik IngressRoute resources that have host rules conflicting with existing routing resources in **other namespaces**.
+
+In addition, it rejects regex-based routing matchers, which could otherwise slip through the conflict detection unseen (see [Matcher Whitelist](#matcher-whitelist-no-regex-matchers)).
+
+**This policy is designed for the Multi-tenancy Kubernetes clusters.**
+
+**Features:**
+- Detects exact hostname conflicts across all namespaces
+- Supports wildcard hostname matching (e.g., `*.example.com` conflicts with `app.example.com`)
+- URL paths are **not evaluated** - a conflicting host is denied regardless of the paths (or `PathPrefix`es) used
+- Cross-resource type conflict detection (e.g., Ingress vs Gateway, IngressRoute vs HTTPRoute)
+- **Allows conflicts within the same namespace** - namespace administrators manage their own resources
+- Regex matchers are rejected - Traefik match expressions may use only the `Host`, `Path` and `PathPrefix` whitelist, HTTPRoute must not use the `RegularExpression` path match type
+
+> [!WARNING]
+> Although asterisk acts as wildcard for **only one level** of a domain name, the policy **detects conflicts even for multi-level** subdomains. E.g.:
+>
+> `*.example.com` **does** overlap with `app.example.com`, but **doesn't** overlap with `sub.app.example.com`. However this policy detects this case as conflict too.
+>
+> This is intentional to prevent potential overly complex settings across multiple namespaces.
+
+## Supported Resources
+
+| Kind | API Group | Version |
+|------|-----------|---------|
+| Ingress | networking.k8s.io | v1 |
+| Gateway | gateway.networking.k8s.io | v1 |
+| HTTPRoute | gateway.networking.k8s.io | v1 |
+| IngressRoute | traefik.io | v1alpha1 |
+
+## Settings
+
+This policy does not take any configuration value.
+
+## Access to Kubernetes resources
+
+Access has to be granted at deployment time by setting the `contextAwareResources`
+attribute of the `ClusterAdmissionPolicy`.
+
+Context aware policies cannot be deployed using the `AdmissionPolicy`
+custom resource.
+
+Refer to the [context aware documentation](https://docs.kubewarden.io/explanations/context-aware-policies)
+for more details.
+
+## Wildcard Hostname Matching
+
+The policy supports wildcard hostnames with the following behavior:
+
+| Incoming Host | Existing Host | Result |
+|---------------|---------------|--------|
+| `*.example.com` | `*.example.com` | Denied (identical) |
+| `*.example.com` | `app.example.com` | Denied (overlap) |
+| `*.example.com` | `example.com` | Allowed |
+| `*.app.example.com` | `*.other.example.com` | Allowed (different wildcards) |
+| `*.example.com` | `app.sub.example.com` | Denied (no overlap, but safer) |
+
+## Path Handling
+
+**URL paths are not checked.** Only hostnames are compared - if the hosts conflict, the request is denied no matter what paths the resources use (see `cerit-cross-traefik` for the path-aware variant):
+
+| Host 1 | Path 1 | Host 2 | Path 2 | Result |
+|--------|--------|--------|--------|--------|
+| `app.example.com` | `/`  | `app.example.com` | `/` | Denied |
+| `app.example.com` | `/a` | `app.example.com` | `/b` | Denied |
+| `app.example.com` | `/api` | `app.example.com` | `/web` | Denied |
+
+## Matcher Whitelist (No Regex Matchers)
+
+Conflict detection can only reason about **literal** hostnames - a regex-based matcher could match hosts that no comparison would ever see as conflicting. Therefore resources using regex matchers are denied at admission:
+
+| Kind | Option | Result |
+|------|--------|--------|
+| IngressRoute | `Host()`, `Path()`, `PathPrefix()` match functions | Allowed |
+| IngressRoute | any other match function (`HostRegexp`, `PathRegexp`, `HeadersRegex`, ...) | Denied |
+| HTTPRoute | path match type `Exact` or `PathPrefix` (default) | Allowed |
+| HTTPRoute | path match type `RegularExpression` | Denied |
+
+The host fields of the other kinds (`Ingress.spec.rules[].host`, `Gateway.spec.listeners[].hostname`, `HTTPRoute.spec.hostnames[]`) are validated by the API server as DNS names or wildcards, so a regex cannot be stored there.
+
+## Same Namespace Behavior
+
+**Conflicts within the same namespace are allowed.** This policy only detects conflicts across different namespaces. Within a single namespace, it is the responsibility of the namespace administrator to manage resource conflicts.
+
+| Scenario | Namespace | Result |
+|----------|-----------|--------|
+| `app.example.com` vs `app.example.com` | Different | Denied |
+| `app.example.com` vs `app.example.com` | Same | Allowed |
+| `*.example.com` vs `app.example.com` | Different | Denied |
+| `*.example.com` vs `app.example.com` | Same | Allowed |
+
+## Traefik Match Expression Syntax
+
+Traefik IngressRoute uses match expressions instead of structured fields. Only the `Host(...)` expressions are evaluated for conflicts; `Path` and `PathPrefix` are allowed but ignored by this policy. Any other match function is rejected (see [Matcher Whitelist](#matcher-whitelist-no-regex-matchers)).
+
+Examples of the allowed patterns:
+```
+Host(`app.example.com`)                        # Single host, all paths
+Host(`app.example.com`) && PathPrefix(`/api`)  # Host with prefix path
+Host(`app.example.com`) && Path(`/exact`)      # Host with exact path
+Host(`*.example.com`)                          # Wildcard host
+Host(`a.com`) || Host(`b.com`)                 # Multiple hosts
+```
+
+Examples of rejected patterns:
+```
+HostRegexp(`{sub:[a-z-]+}.example.com`)                  # Regex host, denied
+Host(`app.example.com`) && PathRegexp(`/[a-z]+`)         # Regex path, denied
+Host(`app.example.com`) && HeadersRegex(`X-Auth`, `^t`)  # Any other function is denied too
+```

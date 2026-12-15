@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Test script for the cerit-cross-traefik
+# Usage: ./test.sh
+
+set -u
+
+NS_A=ns-a
+NS_B=ns-b
+PASS=0; FAIL=0
+
+# Benchmark timing
+TIME_START=$(date +%s.%N)
+
+# Templates
+INGRESS_TEMPLATE=ingress-template.yaml
+GATEWAY_TEMPLATE=gateway-template.yaml
+HTTROUTE_TEMPLATE=httproute-template.yaml
+
+# Test scenarios (shared across all suites)
+# Format:
+#------------------------------------------------------------------------------------------------------------------
+#  name                              host_a                host_b              expect  namespace
+#------------------------------------------------------------------------------------------------------------------
+# namespace: "cross" = different namespaces, "same" = same namespace
+# Hosts only - URL paths are not evaluated by the policy.
+declare -a SCENARIOS=(
+  # Reject cases for cross namespace (different namespaces - policy should deny)
+  "same-host                      app.example.com         app.example.com       deny    cross"
+  "wildcard-same                    *.example.com           *.example.com       deny    cross"
+  "wildcard-overlap                 *.example.com         app.example.com       deny    cross"
+  "wildcard-overlap-r             app.example.com           *.example.com       deny    cross"
+  "wildcard-overlap-2         sub.app.example.com           *.example.com       deny    cross"
+  "wildcard-overlap-2-r             *.example.com     sub.app.example.com       deny    cross"
+  "wildcard-sub                 *.foo.example.com     app.foo.example.com       deny    cross"
+  "wildcard-sub-r             app.foo.example.com       *.foo.example.com       deny    cross"
+  # Allow cases for the same namespace (the same namespace - policy should allow)
+  # This is copy of the previous cases, but with the same namespace and allow rule.
+  "same-host                      app.example.com         app.example.com       allow   same"
+  "wildcard-same                    *.example.com           *.example.com       allow   same"
+  "wildcard-overlap                 *.example.com         app.example.com       allow   same"
+  "wildcard-overlap-r             app.example.com           *.example.com       allow   same"
+  "wildcard-overlap-2         sub.app.example.com           *.example.com       allow   same"
+  "wildcard-overlap-2-r             *.example.com     sub.app.example.com       allow   same"
+  "wildcard-sub                 *.foo.example.com     app.foo.example.com       allow   same"
+  "wildcard-sub-r             app.foo.example.com       *.foo.example.com       allow   same"
+  # Allow cases (always allowed regardless of namespace)
+  "wildcard-host                    *.example.com           example.com         allow   cross"
+  "wildcard-host-r                    example.com           *.example.com       allow   cross"
+  "wildcard-diff                *.app.example.com     *.other.example.com       allow   cross"
+  "same-host-sub                  app.example.com     sub.app.example.com       allow   cross"
+  "same-host-sub-r            sub.app.example.com         app.example.com       allow   cross"
+  "diff-host                      app.example.com       other.example.com       allow   cross"
+)
+
+# Paths are not tested - resources are always created with the root path "/"
+# (the shared templates require TEST_PATH to be set for ing/hr).
+# Extra cases: matcher whitelist per kind (single resource, no conflict needed)
+# Regex-based matchers must be rejected by the policy at admission.
+# Format:
+#-------------------------------------------------------------------------------
+#  name                     kind  option          expect
+#-------------------------------------------------------------------------------
+# option = matcher to use: Traefik match function (ir) resp. path match type (hr)
+declare -a OPTION_CASES=(
+  # Traefik IngressRoute - only Host, Path and PathPrefix are whitelisted
+  "ir-host-allow          ir  host          allow"
+  "ir-path-allow          ir  path          allow"
+  "ir-pathprefix-allow    ir  pathprefix    allow"
+  "ir-hostregexp-deny     ir  hostregexp    deny"
+  "ir-pathregexp-deny     ir  pathregexp    deny"
+  "ir-headersregex-deny   ir  headersregex  deny"
+  # HTTPRoute - RegularExpression path match is rejected
+  "hr-prefix-allow        hr  prefix        allow"
+  "hr-exact-allow         hr  exact         allow"
+  "hr-regex-deny          hr  regex         deny"
+  # Ingress and Gateway have no regex-capable fields (hosts are API-validated)
+  "ing-root-allow         ing root          allow"
+  "gw-listener-allow      gw  root          allow"
+)
+
+apply_resource() {               # $1=kind $2=ns $3=host $4=suffix
+  local kind=$1 ns=$2 host=$3 suffix=$4
+  case "$kind" in
+    ing) SUFFIX="$suffix" TEST_HOST="$host" TEST_PATH="/" envsubst <  "$INGRESS_TEMPLATE" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+    gw)  SUFFIX="$suffix" TEST_HOST="$host"                   envsubst <  "$GATEWAY_TEMPLATE" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+    hr)  SUFFIX="$suffix" TEST_HOST="$host" TEST_PATH="/" envsubst < "$HTTROUTE_TEMPLATE" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+    ir)  local match="Host(\`$host\`)"; printf '%s\n' "apiVersion: traefik.io/v1alpha1" "kind: IngressRoute" "metadata:" "  name: test-$suffix" "spec:" "  routes:" "  - match: $match" "    kind: Rule" "    services:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+  esac
+}
+
+delete_resource() {              # $1=kind $2=ns
+  local kind=$1 ns=$2 name="$3"
+  case "$kind" in
+    ing) kubectl -n "$ns" delete      ingress "$name" --ignore-not-found >/dev/null 2>&1 ;;
+    gw)  kubectl -n "$ns" delete      gateway "$name" --ignore-not-found >/dev/null 2>&1 ;;
+    hr)  kubectl -n "$ns" delete    httproute "$name" --ignore-not-found >/dev/null 2>&1 ;;
+    ir)  kubectl -n "$ns" delete ingressroute "$name" --ignore-not-found >/dev/null 2>&1 ;;
+  esac
+}
+
+clean_all() {
+  local kinds=${1:-"ing"}
+  for kind in $kinds; do
+    delete_resource "$kind" "$NS_A" "test-first"
+    # Same namespace:
+    delete_resource "$kind" "$NS_A" "test-second"
+    # Cross namespace:
+    delete_resource "$kind" "$NS_B" "test-second"
+  done
+}
+
+run_test() {                     # $1=name $2=kind_a $3=host_a $4=kind_b $5=host_b $6=expect $7=namespace
+  local name=$1 kind_a=$2 host_a=$3 kind_b=$4 host_b=$5 expect=$6 scope=$7
+  local kinds="ing"
+  [[ "$kind_a" == "gw" || "$kind_b" == "gw" ]] && kinds="$kinds gw"
+  [[ "$kind_a" == "hr" || "$kind_b" == "hr" ]] && kinds="$kinds hr"
+  [[ "$kind_a" == "ir" || "$kind_b" == "ir" ]] && kinds="$kinds ir"
+  clean_all "$kinds"
+
+  # Determine namespaces based on scope
+  local ns_a="$NS_A"
+  local ns_b="$NS_B"
+  [[ "$scope" == "same" ]] && ns_b="$NS_A"
+
+  if ! apply_resource "$kind_a" "$ns_a" "$host_a" "first"; then
+    printf "\033[31mFAIL\033[0m %s: fail also for ns A (expected OK)\n" "$name"
+    FAIL=$((FAIL+1)); return
+  fi
+
+  apply_resource "$kind_b" "$ns_b" "$host_b" "second"
+  local rc=$?
+
+  if { [ "$expect" = deny ] && [ $rc -ne 0 ]; } || \
+     { [ "$expect" = allow ] && [ $rc -eq 0 ]; }; then
+    printf "\033[32mPASS\033[0m %s \t(%s namespace)\n" "$name" "$scope"
+    PASS=$((PASS+1))
+  else
+    printf "\033[31mFAIL\033[0m %s \t(%s namespace: expected %s)\n" "$name" "$scope" "$expect"
+    FAIL=$((FAIL+1))
+  fi
+  clean_all "$kinds"
+}
+
+apply_option_resource() {        # $1=kind $2=ns $3=host $4=option $5=suffix
+  local kind=$1 ns=$2 host=$3 option=$4 suffix=$5
+  case "$kind" in
+    ing|gw) apply_resource "$kind" "$ns" "$host" "$suffix" ;;
+    hr)
+      local path_type
+      case "$option" in
+        exact)  path_type="Exact" ;;
+        prefix) path_type="PathPrefix" ;;
+        regex)  path_type="RegularExpression" ;;
+      esac
+      printf '%s\n' "apiVersion: gateway.networking.k8s.io/v1" "kind: HTTPRoute" "metadata:" "  name: test-$suffix" "spec:" "  hostnames:" "  - '$host'" "  rules:" "  - matches:" "    - path:" "        type: $path_type" "        value: /api" "    backendRefs:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+    ir)
+      local match
+      case "$option" in
+        host)         match="Host(\`$host\`)" ;;
+        path)         match="Host(\`$host\`) && Path(\`/exact\`)" ;;
+        pathprefix)   match="Host(\`$host\`) && PathPrefix(\`/api\`)" ;;
+        hostregexp)   match="HostRegexp(\`{sub:[a-z-]+}.example.com\`)" ;;
+        pathregexp)   match="Host(\`$host\`) && PathRegexp(\`/[a-z]+\`)" ;;
+        headersregex) match="Host(\`$host\`) && HeadersRegex(\`X-Auth\`, \`^tok.\`)" ;;
+      esac
+      printf '%s\n' "apiVersion: traefik.io/v1alpha1" "kind: IngressRoute" "metadata:" "  name: test-$suffix" "spec:" "  routes:" "  - match: $match" "    kind: Rule" "    services:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;
+  esac
+}
+
+run_option_test() {              # $1=name $2=kind $3=option $4=expect
+  local name=$1 kind=$2 option=$3 expect=$4
+  local host=opt.example.com
+  delete_resource "$kind" "$NS_A" "test-opt"
+
+  apply_option_resource "$kind" "$NS_A" "$host" "$option" "opt"
+  local rc=$?
+
+  if { [ "$expect" = deny ] && [ $rc -ne 0 ]; } || \
+     { [ "$expect" = allow ] && [ $rc -eq 0 ]; }; then
+    printf "\033[32mPASS\033[0m %s \t(option %s)\n" "$name" "$option"
+    PASS=$((PASS+1))
+  else
+    printf "\033[31mFAIL\033[0m %s \t(option %s: expected %s)\n" "$name" "$option" "$expect"
+    FAIL=$((FAIL+1))
+  fi
+  delete_resource "$kind" "$NS_A" "test-opt"
+}
+
+clean_exit() {
+  clean_all
+  exit 0
+}
+
+trap 'echo "SIGTERM received. Cleaning namespaces..."; clean_exit' TERM
+trap 'echo "SIGINT received. Cleaning namespaces..."; clean_exit' INT
+
+# Setup namespaces
+kubectl get ns "$NS_A" >/dev/null 2>&1 || kubectl create ns "$NS_A" >/dev/null
+kubectl get ns "$NS_B" >/dev/null 2>&1 || kubectl create ns "$NS_B" >/dev/null
+
+echo "=== Testing cerit-cross-traefik ==="
+echo
+
+echo "--- matcher whitelist ---"
+for option_case in "${OPTION_CASES[@]}"; do
+  read -r name kind option expect <<< "$option_case"
+  run_option_test "$name" "$kind" "$option" "$expect"
+done
+echo
+
+declare -a KINDS=( "ing:Ingress" "gw:Gateway" "hr:HTTPRoute" "ir:IngressRoute" )
+
+for combo_a in "${KINDS[@]}"; do
+  IFS=':' read -r kind_a name_a <<< "$combo_a"
+
+  for combo_b in "${KINDS[@]}"; do
+    IFS=':' read -r kind_b name_b <<< "$combo_b"
+
+    echo "--- ${name_a} vs ${name_b} ---"
+
+    for scenario in "${SCENARIOS[@]}"; do
+      read -r name host_a host_b expect scope <<< "$scenario"
+
+      run_test "${kind_a}-${kind_b}-${name}" "$kind_a" "$host_a" \
+               "$kind_b" "$host_b" "$expect" "$scope"
+    done
+    echo
+  done
+done
+
+TIME_END=$(date +%s.%N)
+TIME_TOTAL=$(echo "$TIME_END - $TIME_START" | bc)
+
+echo
+echo "=========================================="
+echo "SUMMARY: PASS: $PASS  FAIL: $FAIL"
+echo "Total time: ${TIME_TOTAL}s"
+echo "=========================================="
+[ "$FAIL" -eq 0 ]
