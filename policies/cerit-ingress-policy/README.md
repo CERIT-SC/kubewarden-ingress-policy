@@ -50,6 +50,12 @@ to resolve the [Rancher project](#rancher-project-grouping) of a namespace, so
 `v1/Namespace` has to be listed in `contextAwareResources` and the policy-server
 service account needs `get/list/watch` on `namespaces`.
 
+The RBAC has to be in place **before** the `ClusterAdmissionPolicy` is applied -
+policy-server starts watching the declared resources when the policy is registered
+and a missing grant leaves it without the namespace inventory (the Rancher project
+grouping then silently never applies). A sample `values.yaml` granting all the
+permissions is in [`docs/example-ac-values.yaml`](../../docs/example-ac-values.yaml).
+
 Refer to the [context aware documentation](https://docs.kubewarden.io/explanations/context-aware-policies)
 for more details.
 

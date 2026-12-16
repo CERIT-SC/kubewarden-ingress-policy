@@ -7,6 +7,8 @@
 # - HttpRoutes
 # - IngressRoutes
 #
+# - Namespaces (Rancher project grouping)
+#
 # - SubjectAccessReview (default)
 
 policyServer:
@@ -15,6 +17,13 @@ policyServer:
       resources:
         - pods
         - services
+    - apiGroup: ""
+      resources:
+        - namespaces
+      verbs:
+        - get
+        - list
+        - watch
     - apiGroup: "networking.k8s.io"
       resources:
         - ingresses
@@ -33,13 +42,6 @@ policyServer:
     - apiGroup: "traefik.io"
       resources:
         - ingressroutes
-      verbs:
-        - get
-        - list
-        - watch
-    - apiGroup: ""
-      resources:
-        - namespaces
       verbs:
         - get
         - list

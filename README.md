@@ -17,6 +17,7 @@ Some of these policies requires access to:
 - `gateway.networking.k8s.io/v1/Gateway` objects
 - `gateway.networking.k8s.io/v1/HTTPRoute` objects
 - `traefik.io/v1alpha1/IngressRoute` objects
+- `v1/Namespace` objects (Rancher project grouping)
 
 Access to the desired resources could be granted at deployment time of the Kubewarden's `admission-controller` using slightly modified `values.yaml` file.
 
