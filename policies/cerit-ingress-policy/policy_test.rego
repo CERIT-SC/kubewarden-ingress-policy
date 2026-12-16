@@ -2183,3 +2183,51 @@ test_single_wildcard_still_allowed if {
 	res := violation with input as review_traefik_wildcard with data.inventory as {}
 	count(res) == 0
 }
+
+# --- bare wildcard Host(`*`): documented catch-all matching EVERY request ---
+# It extracts as a host claim (so the host-required rule passes) and overlaps
+# with nothing (so the conflict rules pass) - only the capability denial sees
+# it; denied in the same family as the double wildcard above.
+
+review_traefik_barestar := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`*`)"}]},
+		},
+	},
+}
+
+review_traefik_barestar_multi := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`web.example.com`) || Host(`*`)"}]},
+		},
+	},
+}
+
+test_barestar_denied_empty_inventory if {
+	res := violation with input as review_traefik_barestar with data.inventory as {}
+	count(res) == 1
+}
+
+test_barestar_denied_multi_host if {
+	res := violation with input as review_traefik_barestar_multi with data.inventory as {}
+	count(res) == 1
+}
+
+test_barestar_message_names_the_form if {
+	res := violation with input as review_traefik_barestar with data.inventory as {}
+	some v in res
+	contains(v.msg, "catch-all")
+}
+
+# guard: the "Host(`*`)" catch-all denial must not spill into "*" prefixes
+# that are part of a legitimate single-label wildcard claim
+test_wild_prefix_forms_not_barestar if {
+	res := violation with input as review_traefik_wild_nested with data.inventory as {}
+	count(res) == 0
+}

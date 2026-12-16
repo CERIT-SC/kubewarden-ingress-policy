@@ -175,6 +175,18 @@ violation contains {"msg": msg} if {
 	msg := sprintf("ingressroute host <%v> uses the double wildcard '**', multi-label wildcard claims are not allowed", [dw_host])
 }
 
+# A bare "*" inside Host() is documented as a catch-all matching EVERY
+# request, not a subdomain wildcard: it extracts as a host claim (so the
+# host-required rule passes) and overlaps with nothing (so the conflict rules
+# pass) - it squats every yet-unclaimed domain of the cluster. Denied in the
+# same capability family as the double wildcard above: unconditional.
+violation contains {"msg": msg} if {
+	input_is_traefik_ingressroute
+	route := input.review.object.spec.routes[_]
+	traefik_hosts(route.match)[_] == "*"
+	msg := "ingressroute host <*> is a catch-all serving every domain, a real host claim is required"
+}
+
 violation contains {"msg": msg} if {
 	input_is_httproute
 	input.review.object.spec.rules[_].matches[_].path.type == "RegularExpression"

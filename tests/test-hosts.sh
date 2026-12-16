@@ -99,6 +99,10 @@ declare -a OPTION_CASES=(
   # capability, unconditionally like the regex matchers: no Rancher project or
   # same namespace skip applies, so one bare resource is the whole test
   "ir-doublewild-deny     ir  doublewild    deny"
+  # bare wildcard Host(`*`): documented catch-all matching EVERY request - it
+  # reads as a host claim yet overlaps with nothing, so it must be denied by
+  # the same capability rule family (unconditionally, no project/ns skip)
+  "ir-barestar-deny       ir  barestar      deny"
   # HTTPRoute - RegularExpression path match is rejected
   "hr-prefix-allow        hr  prefix        allow"
   "hr-exact-allow         hr  exact         allow"
@@ -257,6 +261,7 @@ apply_option_resource() {        # $1=kind $2=ns $3=host $4=option $5=suffix
         pathregexp)   match="Host(\`$host\`) && PathRegexp(\`/[a-z]+\`)" ;;
         headersregex) match="Host(\`$host\`) && HeadersRegex(\`X-Auth\`, \`^tok.\`)" ;;
         doublewild)   match="Host(\`**.example.com\`)" ;;
+        barestar)     match="Host(\`*\`)" ;;
         nohost)       match="PathPrefix(\`/\`)" ;;
       esac
       printf '%s\n' "apiVersion: traefik.io/v1alpha1" "kind: IngressRoute" "metadata:" "  name: test-$suffix" "spec:" "  routes:" "  - match: $match" "    kind: Rule" "    services:" "    - name: test" "      port: 80" | kubectl -n "$ns" apply -f - >/dev/null 2>&1 ;;

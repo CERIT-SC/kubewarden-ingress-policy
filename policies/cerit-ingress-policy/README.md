@@ -15,6 +15,7 @@ In addition, it rejects regex-based routing matchers, which could otherwise slip
 - **Allows conflicts across namespaces of the same Rancher project** - the project membership is read from the `field.cattle.io/projectId` namespace label
 - Regex matchers are rejected - Traefik match expressions may use only the `Host`, `Path` and `PathPrefix` whitelist, HTTPRoute must not use the `RegularExpression` path match type
 - The Traefik v3 syntax wildcard host (`**.example.com`, one-or-more labels) is rejected - no other kind can even spell a multi-label wildcard claim
+- The bare wildcard `Host(`*`)` is rejected - Traefik treats it as a catch-all matching every request; it reads as a host claim yet conflicts with nothing
 - Traefik `router.rule`/`router.matchrule` annotations on Ingress are rejected - they replace the routing rule with hosts the policy cannot see
 - **Every rule/listener/route must claim a host** - hostless (catch-all) claims serve every domain while staying invisible to the conflict detection and are denied for all kinds, regardless of namespace or Rancher project
 
@@ -96,6 +97,7 @@ Conflict detection can only reason about **literal** hostnames - a regex-based m
 | IngressRoute | `Host()`, `Path()`, `PathPrefix()` match functions | Allowed (a `Host()` claim is still required in every route, see below) |
 | IngressRoute | any other match function (`HostRegexp`, `PathRegexp`, `HeadersRegex`, ...) | Denied |
 | IngressRoute | `Host()` with the double-wildcard prefix `**.` (Traefik v3 syntax to match multi-level subdomain) | Denied |
+| IngressRoute | `Host(`*`)` - bare wildcard, Traefik's catch-all matching every request | Denied |
 | HTTPRoute | path match type `Exact` or `PathPrefix` (default) | Allowed |
 | HTTPRoute | path match type `RegularExpression` | Denied |
 | Ingress | `traefik.io/router.rule`, `.../router.matchrule` and the `traefik.ingress.kubernetes.io/` prefix | Denied |
@@ -103,6 +105,8 @@ Conflict detection can only reason about **literal** hostnames - a regex-based m
 The host fields of the other kinds (`Ingress.spec.rules[].host`, `Gateway.spec.listeners[].hostname`, `HTTPRoute.spec.hostnames[]`) are validated by the API server as DNS names or wildcards, so a regex cannot be stored there.
 
 The double wildcard `Host(`**.example.com`)` (Traefik v3 syntax) claims **one or more** labels below a domain - a multi-label coverage the policy denies even for plain hosts (see the warning at the top) and that the API validation of the other kinds does not let them spell at all. It is therefore denied as a capability rather than reasoned about, whatever it would or would not overlap with.
+
+The bare wildcard `Host(`*`)` is denied for the mirror-image reason: Traefik documents `*` not as a subdomain wildcard but as a **catch-all matching every request**. As a mere string it passes the host-required rule (it reads as a claim) and every conflict check (it matches nothing literally) - it would squat all yet-unclaimed domains of the cluster invisibly, exactly what the [host claims protection](#host-claims-no-catch-alls) exists for.
 
 The Traefik Ingress provider **replaces** the entire host-derived router rule with a `router.rule`/`router.matchrule` annotation - the hosts it names never appear in the spec and would stay invisible to the conflict detection, so the annotations are denied on presence alone (any value, including empty). Other Traefik annotations (TLS, middlewares, ...) are unaffected; a custom routing rule belongs into an IngressRoute, which the policy reads in full.
 
