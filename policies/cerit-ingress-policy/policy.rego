@@ -160,6 +160,21 @@ violation contains {"msg": msg} if {
 	msg := sprintf("ingressroute match <%v> uses a Host() matcher whose host cannot be extracted", [route.match])
 }
 
+# Traefik v3 syntax added the double wildcard: Host(`**.example.com`) matches ONE
+# OR MORE labels below the domain. The policy denies the multi-level overlap
+# even for plain hosts (see hosts_overlap) and the other kinds cannot spell
+# the form at all (their host fields are API-validated, single-label "*" only)
+# - so the capability is denied outright rather than reasoned about. A
+# capability violation like the whitelist above: unconditional, the
+# namespace and Rancher project skips do not apply.
+violation contains {"msg": msg} if {
+	input_is_traefik_ingressroute
+	route := input.review.object.spec.routes[_]
+	dw_host := traefik_hosts(route.match)[_]
+	startswith(dw_host, "**")
+	msg := sprintf("ingressroute host <%v> uses the double wildcard '**', multi-label wildcard claims are not allowed", [dw_host])
+}
+
 violation contains {"msg": msg} if {
 	input_is_httproute
 	input.review.object.spec.rules[_].matches[_].path.type == "RegularExpression"

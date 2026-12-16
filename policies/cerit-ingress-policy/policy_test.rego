@@ -2115,3 +2115,71 @@ test_wild_nested_same_namespace_allowed if {
 	res := violation with input as review_ingress_wild_nested_same_ns with data.inventory as inventory_ingress_wildcard
 	count(res) == 0
 }
+
+# =============================================================================
+# SECTION 16: TESTS - DOUBLE WILDCARD "**" (Traefik v3 syntax) DENIED
+# Host(`**.example.com`) matches one or more labels below the domain - a
+# multi-label claim no other kind can express (the API rejects the form on
+# their host fields). It is rejected as a capability, like the regex matchers:
+# unconditionally, no namespace/project skip, whatever it overlaps with.
+# =============================================================================
+
+review_traefik_doublewild := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`**.example.com`)"}]},
+		},
+	},
+}
+
+review_traefik_doublewild_multi := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`web.example.com`) || Host(`**.example.com`)"}]},
+		},
+	},
+}
+
+# the claim sits in the SAME namespace as the outer single wildcard it would
+# nest into - a conflict would be skipped here, the capability denial is not
+review_traefik_doublewild_same_ns := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "tenant-a", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`**.example.com`)"}]},
+		},
+	},
+}
+
+# --- denied even with an empty inventory (nothing to conflict with) ---
+test_doublewild_denied_empty_inventory if {
+	res := violation with input as review_traefik_doublewild with data.inventory as {}
+	count(res) == 1
+}
+
+test_doublewild_denied_multi_host if {
+	res := violation with input as review_traefik_doublewild_multi with data.inventory as {}
+	count(res) == 1
+}
+
+test_doublewild_same_namespace_still_denied if {
+	res := violation with input as review_traefik_doublewild_same_ns with data.inventory as inventory_ingress_wildcard
+	count(res) == 1
+}
+
+test_doublewild_message_names_the_form if {
+	res := violation with input as review_traefik_doublewild with data.inventory as {}
+	some v in res
+	contains(v.msg, "double wildcard")
+}
+
+# --- guard: the single-label wildcard stays the allowed wildcard form ---
+test_single_wildcard_still_allowed if {
+	res := violation with input as review_traefik_wildcard with data.inventory as {}
+	count(res) == 0
+}
