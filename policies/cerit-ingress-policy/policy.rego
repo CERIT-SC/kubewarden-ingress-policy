@@ -65,6 +65,17 @@ host_conflict(host1, host2) := true if {
 	hosts_overlap(normalize_host(host1), normalize_host(host2))
 } else := false
 
+# The wildcard "*.<suffix>" nests into the wildcard "*.<other>" when its own
+# suffix lives inside the other's domain: "*.sub.example.com" nests into
+# "*.example.com". The label boundary is inherent - the inner suffix must end
+# with "." + outer suffix, so disjoint branches ("*.foo.example.com" vs
+# "*.bar.example.com") and lookalikes ("*.example.com" vs "*.notexample.com")
+# do not nest, and identical suffixes nest into nothing (equality already
+# covers the pair).
+wildcard_nests(inner, outer) if {
+	endswith(trim_prefix(inner, "*."), concat("", [".", trim_prefix(outer, "*.")]))
+}
+
 # Both arguments are normalized: lowercase, no trailing dot (see host_conflict)
 hosts_overlap(h1, h2) if {
 	h1 == h2
@@ -81,6 +92,17 @@ hosts_overlap(h1, h2) if {
 	suffix := trim_prefix(h2, "*.")
 	endswith(h1, concat("", [".", suffix]))
 	count(split(h1, ".")) > count(split(suffix, "."))
+} else if {
+	# nested wildcards: "*.<inner>" claims a whole branch of the domain
+	# "*.<outer>" was given for - the same multi-level overlap the literal
+	# case above denies, so it is denied the same way
+	startswith(h1, "*.")
+	startswith(h2, "*.")
+	wildcard_nests(h2, h1)
+} else if {
+	startswith(h1, "*.")
+	startswith(h2, "*.")
+	wildcard_nests(h1, h2)
 }
 
 # Skip same namespace (allow conflicts within namespace). Either location may

@@ -22,6 +22,8 @@ In addition, it rejects regex-based routing matchers, which could otherwise slip
 >
 > `*.example.com` **does** overlap with `app.example.com`, but **doesn't** overlap with `sub.app.example.com`. However this policy detects this case as conflict too.
 >
+> The same applies to **nested wildcards**: `*.example.com` conflicts with `*.sub.example.com`, which claims a whole branch of the domain the outer wildcard was given for. Wildcards of **disjoint branches** (`*.foo.example.com` vs `*.bar.example.com`) share no claim and stay allowed.
+>
 > This is intentional to prevent potential overly complex settings across multiple namespaces.
 
 ## Supported Resources
@@ -70,7 +72,8 @@ The policy supports wildcard hostnames with the following behavior:
 | `*.example.com` | `*.example.com` | Denied (identical) |
 | `*.example.com` | `app.example.com` | Denied (overlap) |
 | `*.example.com` | `example.com` | Allowed |
-| `*.app.example.com` | `*.other.example.com` | Allowed (different wildcards) |
+| `*.app.example.com` | `*.other.example.com` | Allowed (disjoint branches) |
+| `*.example.com` | `*.sub.example.com` | Denied (nested branch of the same domain) |
 | `*.example.com` | `app.sub.example.com` | Denied (no overlap, but safer) |
 
 ## Path Handling

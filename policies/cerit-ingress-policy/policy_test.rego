@@ -2004,3 +2004,114 @@ test_foreign_group_gateway_ignored if {
 	res := violation with input as review_gateway_foreign_group with data.inventory as inventory_ingress
 	count(res) == 0
 }
+
+# =============================================================================
+# SECTION 15: TESTS - NESTED WILDCARDS
+# "*.sub.example.com" claims a whole branch of the domain "*.example.com"
+# covers - the multi-level "safer" stance applied to wildcard-vs-wildcard
+# pairs (the literal case sub.app.example.com vs *.example.com is denied
+# already). Disjoint branches and lookalike suffixes must stay allowed.
+# =============================================================================
+
+inventory_ingress_wild_nested := {
+	"namespace": {"tenant-a": {"networking.k8s.io/v1": {"Ingress": {"ing-wc-nest": {
+		"metadata": {"name": "ing-wc-nest", "namespace": "tenant-a"},
+		"spec": {"rules": [{"host": "*.sub.example.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+}
+
+inventory_ingress_wild_lookalike := {
+	"namespace": {"tenant-a": {"networking.k8s.io/v1": {"Ingress": {"ing-wc-look": {
+		"metadata": {"name": "ing-wc-look", "namespace": "tenant-a"},
+		"spec": {"rules": [{"host": "*.notexample.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+}
+
+review_ingress_wild_nested := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "*.sub.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_wild_deep := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "*.x.y.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_wild_disjoint := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "*.bar.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_wild_nested_same_ns := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "tenant-a", "name": "test"},
+			"spec": {"rules": [{"host": "*.sub.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_traefik_wild_nested := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`*.sub.example.com`)"}]},
+		},
+	},
+}
+
+# nesting is detected in both directions and on both sides of the pair
+test_wild_nested_review_vs_wild_inventory_rejected if {
+	res := violation with input as review_ingress_wild_nested with data.inventory as inventory_ingress_wildcard
+	count(res) == 1
+}
+
+test_wild_review_vs_wild_nested_inventory_rejected if {
+	res := violation with input as review_ingress_wildcard with data.inventory as inventory_ingress_wild_nested
+	count(res) == 1
+}
+
+test_traefik_wild_nested_pair_rejected if {
+	res := violation with input as review_traefik_wild_nested with data.inventory as inventory_traefik_wildcard
+	count(res) == 1
+}
+
+# arbitrarily deep nesting still falls inside the outer wildcard
+test_wild_deep_nested_review_rejected if {
+	res := violation with input as review_ingress_wild_deep with data.inventory as inventory_ingress_wildcard
+	count(res) == 1
+}
+
+# guards: disjoint branches and a lookalike suffix must NOT conflict
+test_wild_disjoint_branches_allowed if {
+	res := violation with input as review_ingress_wild_disjoint with data.inventory as inventory_ingress_foo_wildcard
+	count(res) == 0
+}
+
+test_wild_lookalike_suffix_allowed if {
+	res := violation with input as review_ingress_wildcard with data.inventory as inventory_ingress_wild_lookalike
+	count(res) == 0
+}
+
+# same namespace (implicit project) still forgives the nested pair
+test_wild_nested_same_namespace_allowed if {
+	res := violation with input as review_ingress_wild_nested_same_ns with data.inventory as inventory_ingress_wildcard
+	count(res) == 0
+}

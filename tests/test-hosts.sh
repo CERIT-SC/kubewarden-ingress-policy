@@ -43,6 +43,11 @@ declare -a SCENARIOS=(
   "wildcard-overlap-2-r             *.example.com     sub.app.example.com       deny    diff"
   "wildcard-sub                 *.foo.example.com     app.foo.example.com       deny    diff"
   "wildcard-sub-r             app.foo.example.com       *.foo.example.com       deny    diff"
+  # Nested wildcards: the multi-level "safer" stance applied to wildcards -
+  # *.sub.example.com claims a whole branch of the domain *.example.com was
+  # given for, the same overlap the literal case (wildcard-overlap-2) denies
+  "wildcard-nest                    *.example.com       *.sub.example.com       deny    diff"
+  "wildcard-nest-r              *.sub.example.com           *.example.com       deny    diff"
   # Allow cases within ONE project spread over two namespaces
   # (copy of the cases above, both namespaces carrying the same projectId)
   "same-host                      app.example.com         app.example.com       allow   same"
@@ -53,10 +58,15 @@ declare -a SCENARIOS=(
   "wildcard-overlap-2-r             *.example.com     sub.app.example.com       allow   same"
   "wildcard-sub                 *.foo.example.com     app.foo.example.com       allow   same"
   "wildcard-sub-r             app.foo.example.com       *.foo.example.com       allow   same"
+  "wildcard-nest                    *.example.com       *.sub.example.com       allow   same"
+  "wildcard-nest-r              *.sub.example.com           *.example.com       allow   same"
   # Allow cases (no host overlap, always allowed regardless of project)
   "wildcard-host                    *.example.com             example.com       allow   diff"
   "wildcard-host-r                    example.com           *.example.com       allow   diff"
   "wildcard-diff                *.app.example.com     *.other.example.com       allow   diff"
+  # Guard for the nesting rule: wildcards sharing a parent domain but naming
+  # disjoint branches must stay allowed (nesting, not "any shared suffix")
+  "wildcard-nest-disjoint       *.foo.example.com       *.bar.example.com       allow   diff"
   "same-host-sub                  app.example.com     sub.app.example.com       allow   diff"
   "same-host-sub-r            sub.app.example.com         app.example.com       allow   diff"
   "diff-host                      app.example.com       other.example.com       allow   diff"
