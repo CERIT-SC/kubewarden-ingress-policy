@@ -18,24 +18,33 @@ HTTROUTE_TEMPLATE=httproute-template.yaml
 NAMESPACE_TEMPLATE=namespace-template.yaml
 
 # Test scenarios (shared across all suites)
+# The tenancy unit is the RANCHER PROJECT, not the namespace - the namespace
+# only says where the two halves of a conflicting pair live.
 # Format:
 #------------------------------------------------------------------------------------------------------------------
-#  name                              host_a                host_b              expect  namespace
+#  name                              host_a                host_b              expect  project
 #------------------------------------------------------------------------------------------------------------------
-# namespace: "cross" = different namespaces, "same" = same namespace
+# project scope (namespaces are re-labeled with field.cattle.io/projectId):
+#   diff   - ns-a=p-aaa, ns-b=p-bbb: two projects, a conflict must be denied
+#   same   - ns-a=p-aaa, ns-b=p-aaa: ONE project across two namespaces, the
+#            identical pairs must stay allowed (namespaces of one Rancher
+#            project behave like a single namespace)
+#   samens - both resources in unlabeled ns-a: an unlabeled namespace IS its
+#            own implicit project, so the pair is the same implicit project
+#            and stays allowed (the namespace-level rule of the policy)
 # Hosts only - URL paths are not evaluated by the policy.
 declare -a SCENARIOS=(
-  # Reject cases for cross namespace (different namespaces - policy should deny)
-  "same-host                      app.example.com         app.example.com       deny    cross"
-  "wildcard-same                    *.example.com           *.example.com       deny    cross"
-  "wildcard-overlap                 *.example.com         app.example.com       deny    cross"
-  "wildcard-overlap-r             app.example.com           *.example.com       deny    cross"
-  "wildcard-overlap-2         sub.app.example.com           *.example.com       deny    cross"
-  "wildcard-overlap-2-r             *.example.com     sub.app.example.com       deny    cross"
-  "wildcard-sub                 *.foo.example.com     app.foo.example.com       deny    cross"
-  "wildcard-sub-r             app.foo.example.com       *.foo.example.com       deny    cross"
-  # Allow cases for the same namespace (the same namespace - policy should allow)
-  # This is copy of the previous cases, but with the same namespace and allow rule.
+  # Reject cases across two Rancher projects (policy should deny)
+  "same-host                      app.example.com         app.example.com       deny    diff"
+  "wildcard-same                    *.example.com           *.example.com       deny    diff"
+  "wildcard-overlap                 *.example.com         app.example.com       deny    diff"
+  "wildcard-overlap-r             app.example.com           *.example.com       deny    diff"
+  "wildcard-overlap-2         sub.app.example.com           *.example.com       deny    diff"
+  "wildcard-overlap-2-r             *.example.com     sub.app.example.com       deny    diff"
+  "wildcard-sub                 *.foo.example.com     app.foo.example.com       deny    diff"
+  "wildcard-sub-r             app.foo.example.com       *.foo.example.com       deny    diff"
+  # Allow cases within ONE project spread over two namespaces
+  # (copy of the cases above, both namespaces carrying the same projectId)
   "same-host                      app.example.com         app.example.com       allow   same"
   "wildcard-same                    *.example.com           *.example.com       allow   same"
   "wildcard-overlap                 *.example.com         app.example.com       allow   same"
@@ -44,13 +53,17 @@ declare -a SCENARIOS=(
   "wildcard-overlap-2-r             *.example.com     sub.app.example.com       allow   same"
   "wildcard-sub                 *.foo.example.com     app.foo.example.com       allow   same"
   "wildcard-sub-r             app.foo.example.com       *.foo.example.com       allow   same"
-  # Allow cases (always allowed regardless of namespace)
-  "wildcard-host                    *.example.com             example.com       allow   cross"
-  "wildcard-host-r                    example.com           *.example.com       allow   cross"
-  "wildcard-diff                *.app.example.com     *.other.example.com       allow   cross"
-  "same-host-sub                  app.example.com     sub.app.example.com       allow   cross"
-  "same-host-sub-r            sub.app.example.com         app.example.com       allow   cross"
-  "diff-host                      app.example.com       other.example.com       allow   cross"
+  # Allow cases (no host overlap, always allowed regardless of project)
+  "wildcard-host                    *.example.com             example.com       allow   diff"
+  "wildcard-host-r                    example.com           *.example.com       allow   diff"
+  "wildcard-diff                *.app.example.com     *.other.example.com       allow   diff"
+  "same-host-sub                  app.example.com     sub.app.example.com       allow   diff"
+  "same-host-sub-r            sub.app.example.com         app.example.com       allow   diff"
+  "diff-host                      app.example.com       other.example.com       allow   diff"
+  # Same namespace = same implicit (unlabeled) project, representatives of
+  # the deny cases above - namespace admins manage their own resources
+  "samens-host                    app.example.com         app.example.com       allow   samens"
+  "samens-wildcard                  *.example.com         app.example.com       allow   samens"
 )
 
 # Paths are not tested - resources are always created with the root path "/"
@@ -141,7 +154,7 @@ clean_all() {
   done
 }
 
-run_test() {                     # $1=name $2=kind_a $3=host_a $4=kind_b $5=host_b $6=expect $7=namespace
+run_test() {                     # $1=name $2=kind_a $3=host_a $4=kind_b $5=host_b $6=expect $7=project scope
   local name=$1 kind_a=$2 host_a=$3 kind_b=$4 host_b=$5 expect=$6 scope=$7
   local kinds="ing"
   [[ "$kind_a" == "gw" || "$kind_b" == "gw" ]] && kinds="$kinds gw"
@@ -149,10 +162,15 @@ run_test() {                     # $1=name $2=kind_a $3=host_a $4=kind_b $5=host
   [[ "$kind_a" == "ir" || "$kind_b" == "ir" ]] && kinds="$kinds ir"
   clean_all "$kinds"
 
-  # Determine namespaces based on scope
+  # Arrange the Rancher projects of the two namespaces (the pair lives in
+  # ns-a and ns-b, only the projectId labels decide the policy's behavior)
   local ns_a="$NS_A"
   local ns_b="$NS_B"
-  [[ "$scope" == "same" ]] && ns_b="$NS_A"
+  case "$scope" in
+    diff)   ensure_project "$NS_A" p-aaa; ensure_project "$NS_B" p-bbb ;;
+    same)   ensure_project "$NS_A" p-aaa; ensure_project "$NS_B" p-aaa ;;
+    samens) ensure_project "$NS_A" "-";   ensure_project "$NS_B" "-"; ns_b="$NS_A" ;;
+  esac
 
   if ! apply_resource "$kind_a" "$ns_a" "$host_a" "first"; then
     printf "\033[31mFAIL\033[0m %s: fail also for ns A (expected OK)\n" "$name"
@@ -164,10 +182,10 @@ run_test() {                     # $1=name $2=kind_a $3=host_a $4=kind_b $5=host
 
   if { [ "$expect" = deny ] && [ $rc -ne 0 ]; } || \
      { [ "$expect" = allow ] && [ $rc -eq 0 ]; }; then
-    printf "\033[32mPASS\033[0m %s \t(%s namespace)\n" "$name" "$scope"
+    printf "\033[32mPASS\033[0m %s \t(%s project)\n" "$name" "$scope"
     PASS=$((PASS+1))
   else
-    printf "\033[31mFAIL\033[0m %s \t(%s namespace: expected %s)\n" "$name" "$scope" "$expect"
+    printf "\033[31mFAIL\033[0m %s \t(%s project: expected %s)\n" "$name" "$scope" "$expect"
     FAIL=$((FAIL+1))
   fi
   clean_all "$kinds"
@@ -266,6 +284,20 @@ clean_projects() {
   set_project "$NS_B" "-"
 }
 
+# Like set_project but a no-op when the label already matches and pauses
+# after a change - the policy reads the labels from policy-server's inventory
+# (watch), so a just-written label needs a moment to arrive there; without
+# the wait a same-project pair can be denied from a stale unlabeled inventory
+ensure_project() {                 # $1=ns $2=project id, "-" removes the label
+  local cur want=$2
+  cur=$(kubectl get namespace "$1" -o jsonpath='{.metadata.labels.field\.cattle\.io/projectId}' 2>/dev/null)
+  [ "$want" = "-" ] && want=""
+  if [ "$cur" != "$want" ]; then
+    set_project "$1" "$2"
+    sleep 2
+  fi
+}
+
 run_project_test() {               # $1=name $2=project_a $3=project_b $4=expect
   local name=$1 proj_a=$2 proj_b=$3 expect=$4
   local host=proj.example.com
@@ -333,35 +365,35 @@ echo "--- host claim normalization (host case, matcher formatting) ---"
 # the policy parser must tolerate. The API server forces lowercase hosts on
 # ing/gw/hr, so only an IngressRoute can claim a mixed-case/spaced host - and
 # it must collide with every kind, whichever side of the pair it is on.
-run_test "ir-case-mixed-b"    ing        "app.example.com"     ir     'Host(`App.Example.com`)'   deny cross
-run_test "ir-case-mixed-a"     ir  'Host(`App.Example.com`)'  ing           "app.example.com"     deny cross
-run_test "ir-case-upper-gw-b"  gw        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'   deny cross
-run_test "ir-case-upper-gw-a"  ir  'Host(`APP.EXAMPLE.COM`)'   gw           "app.example.com"     deny cross
-run_test "ir-case-mixed-hr-b"  hr        "app.example.com"     ir     'Host(`App.Example.com`)'   deny cross
-run_test "ir-case-mixed-hr-a"  ir  'Host(`App.Example.com`)'   hr           "app.example.com"     deny cross
-run_test "ir-case-upper-ir-b"  ir        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'   deny cross
+run_test "ir-case-mixed-b"    ing        "app.example.com"     ir     'Host(`App.Example.com`)'   deny diff
+run_test "ir-case-mixed-a"     ir  'Host(`App.Example.com`)'  ing           "app.example.com"     deny diff
+run_test "ir-case-upper-gw-b"  gw        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'   deny diff
+run_test "ir-case-upper-gw-a"  ir  'Host(`APP.EXAMPLE.COM`)'   gw           "app.example.com"     deny diff
+run_test "ir-case-mixed-hr-b"  hr        "app.example.com"     ir     'Host(`App.Example.com`)'   deny diff
+run_test "ir-case-mixed-hr-a"  ir  'Host(`App.Example.com`)'   hr           "app.example.com"     deny diff
+run_test "ir-case-upper-ir-b"  ir        "app.example.com"     ir     'Host(`APP.EXAMPLE.COM`)'   deny diff
 # case-insensitive wildcard overlap (only expressible with the ir side cased)
-run_test "ir-case-wild-ir"     ir      "*.foo.example.com"     ir 'Host(`app.FOO.example.com`)'   deny cross
-run_test "ir-spaced-b"        ing        "app.example.com"     ir    'Host( `app.example.com` )'  deny cross
-run_test "ir-spaced-a"         ir 'Host( `app.example.com` )' ing           "app.example.com"     deny cross
+run_test "ir-case-wild-ir"     ir      "*.foo.example.com"     ir 'Host(`app.FOO.example.com`)'   deny diff
+run_test "ir-spaced-b"        ing        "app.example.com"     ir    'Host( `app.example.com` )'  deny diff
+run_test "ir-spaced-a"         ir 'Host( `app.example.com` )' ing           "app.example.com"     deny diff
 # Regression guard (passes already): conflict in the 2nd Host() of a multi-host match
-run_test "ir-multi-host-b"    ing        "app.example.com"     ir     'Host(`web.example.com`) || Host(`app.example.com`)' deny cross
+run_test "ir-multi-host-b"    ing        "app.example.com"     ir     'Host(`web.example.com`) || Host(`app.example.com`)' deny diff
 # Trailing dot: "app.example.com." (FQDN form) is the same domain as
 # "app.example.com". The API server rejects the dotted form on ing/gw/hr, so
 # only an ir match string can carry it - and it must collide with every kind,
 # whichever side of the pair it is on (same as the case normalization above).
-run_test "ir-dot-ing-b"       ing        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
-run_test "ir-dot-ing-a"        ir  'Host(`app.example.com.`)' ing           "app.example.com"     deny cross
-run_test "ir-dot-gw-b"         gw        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
-run_test "ir-dot-gw-a"         ir  'Host(`app.example.com.`)'  gw           "app.example.com"     deny cross
-run_test "ir-dot-hr-b"         hr        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
-run_test "ir-dot-hr-a"         ir  'Host(`app.example.com.`)'  hr           "app.example.com"     deny cross
-run_test "ir-dot-ir-b"         ir        "app.example.com"     ir     'Host(`app.example.com.`)'  deny cross
-run_test "ir-dot-ir-a"         ir  'Host(`app.example.com.`)'  ir           "app.example.com"     deny cross
+run_test "ir-dot-ing-b"       ing        "app.example.com"     ir     'Host(`app.example.com.`)'  deny diff
+run_test "ir-dot-ing-a"        ir  'Host(`app.example.com.`)' ing           "app.example.com"     deny diff
+run_test "ir-dot-gw-b"         gw        "app.example.com"     ir     'Host(`app.example.com.`)'  deny diff
+run_test "ir-dot-gw-a"         ir  'Host(`app.example.com.`)'  gw           "app.example.com"     deny diff
+run_test "ir-dot-hr-b"         hr        "app.example.com"     ir     'Host(`app.example.com.`)'  deny diff
+run_test "ir-dot-hr-a"         ir  'Host(`app.example.com.`)'  hr           "app.example.com"     deny diff
+run_test "ir-dot-ir-b"         ir        "app.example.com"     ir     'Host(`app.example.com.`)'  deny diff
+run_test "ir-dot-ir-a"         ir  'Host(`app.example.com.`)'  ir           "app.example.com"     deny diff
 # FQDN-form wildcard must still overlap its subdomains
-run_test "ir-dot-wild-b"      ing        "app.example.com"     ir       'Host(`*.example.com.`)'  deny cross
+run_test "ir-dot-wild-b"      ing        "app.example.com"     ir       'Host(`*.example.com.`)'  deny diff
 # Guard: stripping the dot must not create a false conflict (label boundary)
-run_test "ir-dot-no-false"    ing            "example.com"     ir      'Host(`notexample.com.`)' allow cross
+run_test "ir-dot-no-false"    ing            "example.com"     ir      'Host(`notexample.com.`)' allow diff
 echo
 
 declare -a KINDS=( "ing:Ingress" "gw:Gateway" "hr:HTTPRoute" "ir:IngressRoute" )
