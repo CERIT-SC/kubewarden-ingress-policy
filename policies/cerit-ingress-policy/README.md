@@ -26,12 +26,14 @@ In addition, it rejects regex-based routing matchers, which could otherwise slip
 
 ## Supported Resources
 
-| Kind | API Group | Version |
-|------|-----------|---------|
+| Kind | API Group | Currently served version |
+|------|-----------|--------------------------|
 | Ingress | networking.k8s.io | v1 |
 | Gateway | gateway.networking.k8s.io | v1 |
 | HTTPRoute | gateway.networking.k8s.io | v1 |
 | IngressRoute | traefik.io | v1alpha1 |
+
+Kinds are recognised by **group + kind only**, so **every API version the cluster serves** for these kinds is reviewed (the versions above are only what is served today). Pinning a version would silently stop reviewing a kind the moment a new version starts being served - a bypass that opens by itself during a CRD upgrade. When that happens, extend `contextAwareResources` and the policy-server RBAC with the new version; the policy image itself does not need to change.
 
 ## Settings
 

@@ -4,6 +4,12 @@ import rego.v1
 
 # =============================================================================
 # KIND DETECTION
+# Kinds are identified by group + kind only - while a CRD serves several
+# versions (upgrade windows, Gateway API v1beta1 next to v1) every one of them
+# is a valid way to write the same object, and pinning a version here would
+# silently stop reviewing the kind as soon as a new version is served.
+# Unserved versions never reach admission, so the API server is the gate for
+# which versions this can ever see.
 # =============================================================================
 
 input_is_ingress := true if {
@@ -13,19 +19,16 @@ input_is_ingress := true if {
 
 input_is_gateway := true if {
 	input.review.kind.group == "gateway.networking.k8s.io"
-	input.review.kind.version == "v1"
 	input.review.kind.kind == "Gateway"
 }
 
 input_is_httproute := true if {
 	input.review.kind.group == "gateway.networking.k8s.io"
-	input.review.kind.version == "v1"
 	input.review.kind.kind == "HTTPRoute"
 }
 
 input_is_traefik_ingressroute := true if {
 	input.review.kind.group == "traefik.io"
-	input.review.kind.version == "v1alpha1"
 	input.review.kind.kind == "IngressRoute"
 }
 
@@ -246,7 +249,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_ingress
 	inp_host := input.review.object.spec.rules[_].host
-	gw := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].Gateway[name]
+	gw := data.inventory.namespace[ns][api_version].Gateway[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := gw.spec.listeners[_].hostname
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -257,7 +261,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_ingress
 	inp_host := input.review.object.spec.rules[_].host
-	hr := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].HTTPRoute[name]
+	hr := data.inventory.namespace[ns][api_version].HTTPRoute[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := hr.spec.hostnames[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -280,7 +285,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_gateway
 	inp_host := input.review.object.spec.listeners[_].hostname
-	gw := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].Gateway[name]
+	gw := data.inventory.namespace[ns][api_version].Gateway[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := gw.spec.listeners[_].hostname
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -291,7 +297,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_gateway
 	inp_host := input.review.object.spec.listeners[_].hostname
-	hr := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].HTTPRoute[name]
+	hr := data.inventory.namespace[ns][api_version].HTTPRoute[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := hr.spec.hostnames[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -314,7 +321,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_httproute
 	inp_host := input.review.object.spec.hostnames[_]
-	gw := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].Gateway[name]
+	gw := data.inventory.namespace[ns][api_version].Gateway[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := gw.spec.listeners[_].hostname
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -325,7 +333,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_httproute
 	inp_host := input.review.object.spec.hostnames[_]
-	hr := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].HTTPRoute[name]
+	hr := data.inventory.namespace[ns][api_version].HTTPRoute[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := hr.spec.hostnames[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -341,7 +350,8 @@ violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
 	inp_host := traefik_hosts(route.match)[_]
-	other := data.inventory.namespace[ns]["networking.k8s.io/v1"].Ingress[name]
+	other := data.inventory.namespace[ns][api_version].Ingress[name]
+	regex.match("^(extensions|networking.k8s.io)/.+$", api_version)
 	inv_host := other.spec.rules[_].host
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -353,7 +363,8 @@ violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
 	inp_host := traefik_hosts(route.match)[_]
-	gw := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].Gateway[name]
+	gw := data.inventory.namespace[ns][api_version].Gateway[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := gw.spec.listeners[_].hostname
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -365,7 +376,8 @@ violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
 	inp_host := traefik_hosts(route.match)[_]
-	other := data.inventory.namespace[ns]["gateway.networking.k8s.io/v1"].HTTPRoute[name]
+	other := data.inventory.namespace[ns][api_version].HTTPRoute[name]
+	regex.match("^gateway\\.networking\\.k8s\\.io/.+$", api_version)
 	inv_host := other.spec.hostnames[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -377,7 +389,8 @@ violation contains {"msg": msg} if {
 	input_is_traefik_ingressroute
 	route := input.review.object.spec.routes[_]
 	inp_host := traefik_hosts(route.match)[_]
-	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
+	other := data.inventory.namespace[ns][api_version].IngressRoute[name]
+	regex.match("^traefik\\.io/.+$", api_version)
 	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -392,7 +405,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_ingress
 	inp_host := input.review.object.spec.rules[_].host
-	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
+	other := data.inventory.namespace[ns][api_version].IngressRoute[name]
+	regex.match("^traefik\\.io/.+$", api_version)
 	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -403,7 +417,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_gateway
 	inp_host := input.review.object.spec.listeners[_].hostname
-	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
+	other := data.inventory.namespace[ns][api_version].IngressRoute[name]
+	regex.match("^traefik\\.io/.+$", api_version)
 	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)
@@ -414,7 +429,8 @@ violation contains {"msg": msg} if {
 violation contains {"msg": msg} if {
 	input_is_httproute
 	inp_host := input.review.object.spec.hostnames[_]
-	other := data.inventory.namespace[ns]["traefik.io/v1alpha1"].IngressRoute[name]
+	other := data.inventory.namespace[ns][api_version].IngressRoute[name]
+	regex.match("^traefik\\.io/.+$", api_version)
 	inv_host := traefik_hosts(other.spec.routes[_].match)[_]
 	host_conflict(inp_host, inv_host)
 	not skip_same_namespace(ns, input.review)

@@ -1876,3 +1876,131 @@ test_ingress_harmless_annotations_allowed if {
 	res := violation with input as review_ingress_harmless_annotations with data.inventory as {}
 	count(res) == 0
 }
+
+# =============================================================================
+# SECTION 14: TESTS - API VERSION INDEPENDENCE
+# The policy identifies kinds by group + kind only: while a CRD serves
+# several versions (upgrade windows, Gateway API v1beta1 next to v1) a write
+# through any of them is a valid write and must be reviewed. Unserved versions
+# never reach admission, so an unpinned check cannot let fiction through.
+# Only group + kind stay pinned - a foreign group must still be ignored.
+# =============================================================================
+
+# --- Reviews arriving through a non-default version ---
+review_traefik_v1 := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`app.example.com`)"}]},
+		},
+	},
+}
+
+review_gateway_v1beta1 := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1beta1", "kind": "Gateway"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"listeners": [{"hostname": "app.example.com"}]},
+		},
+	},
+}
+
+review_httproute_v1beta1 := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1beta1", "kind": "HTTPRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"hostnames": ["app.example.com"], "rules": [{"matches": [{"path": {"value": "/"}}]}]},
+		},
+	},
+}
+
+# --- Inventories stored under a non-default version ---
+inventory_traefik_v1 := {
+	"namespace": {"tenant-a": {"traefik.io/v1": {"IngressRoute": {"ir-v1": {
+		"metadata": {"name": "ir-v1", "namespace": "tenant-a"},
+		"spec": {"routes": [{"match": "Host(`app.example.com`)"}]},
+	}}}}},
+}
+
+inventory_gateway_v1beta1 := {
+	"namespace": {"tenant-a": {"gateway.networking.k8s.io/v1beta1": {"Gateway": {"gw-beta": {
+		"metadata": {"name": "gw-beta", "namespace": "tenant-a"},
+		"spec": {"listeners": [{"hostname": "app.example.com"}]},
+	}}}}},
+}
+
+inventory_httproute_v1beta1 := {
+	"namespace": {"tenant-a": {"gateway.networking.k8s.io/v1beta1": {"HTTPRoute": {"hr-beta": {
+		"metadata": {"name": "hr-beta", "namespace": "tenant-a"},
+		"spec": {"hostnames": ["app.example.com"], "rules": [{"matches": [{"path": {"value": "/"}}]}]},
+	}}}}},
+}
+
+# --- Guard: kind detection stays pinned to group + kind ---
+review_gateway_foreign_group := {
+	"review": {
+		"kind": {"group": "gateway.networking.example.io", "version": "v1", "kind": "Gateway"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"listeners": [{"hostname": "app.example.com"}]},
+		},
+	},
+}
+
+# review through a newer/older version still conflicts (input side unpinned)
+test_traefik_v1_review_conflicts if {
+	res := violation with input as review_traefik_v1 with data.inventory as inventory_traefik
+	count(res) == 1
+}
+
+test_gateway_v1beta1_review_conflicts if {
+	res := violation with input as review_gateway_v1beta1 with data.inventory as inventory_ingress
+	count(res) == 1
+}
+
+test_httproute_v1beta1_review_conflicts if {
+	res := violation with input as review_httproute_v1beta1 with data.inventory as inventory_ingress
+	count(res) == 1
+}
+
+# inventory stored under another version still conflicts (inventory side)
+test_ingress_vs_traefik_v1_inventory_conflicts if {
+	res := violation with input as review_ingress with data.inventory as inventory_traefik_v1
+	count(res) == 1
+}
+
+test_traefik_v1alpha1_vs_traefik_v1_inventory_conflicts if {
+	res := violation with input as review_traefik_simple with data.inventory as inventory_traefik_v1
+	count(res) == 1
+}
+
+test_ingress_vs_gateway_v1beta1_inventory_conflicts if {
+	res := violation with input as review_ingress with data.inventory as inventory_gateway_v1beta1
+	count(res) == 1
+}
+
+test_ingress_vs_httproute_v1beta1_inventory_conflicts if {
+	res := violation with input as review_ingress with data.inventory as inventory_httproute_v1beta1
+	count(res) == 1
+}
+
+# the same object listed under two declared versions yields one violation
+# (identical messages deduplicate in the violation set) - what the inventory
+# looks like after a CRD upgrade when contextAwareResources lists both
+test_ingress_vs_traefik_both_versions_inventory_one_violation if {
+	res := violation with input as review_ingress with data.inventory as {
+		"namespace": {"tenant-a": {
+			"traefik.io/v1alpha1": inventory_traefik["namespace"]["tenant-a"]["traefik.io/v1alpha1"],
+			"traefik.io/v1": inventory_traefik_v1["namespace"]["tenant-a"]["traefik.io/v1"],
+		}},
+	}
+	count(res) == 1
+}
+
+test_foreign_group_gateway_ignored if {
+	res := violation with input as review_gateway_foreign_group with data.inventory as inventory_ingress
+	count(res) == 0
+}

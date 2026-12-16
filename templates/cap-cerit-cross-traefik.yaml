@@ -5,6 +5,10 @@ metadata:
 spec:
   policyServer: default
   module: registry://registry.example.com/namespace/cerit-cross-traefik:latest
+  # contextAwareResources must name exact, currently SERVED versions (an
+  # unserved one makes policy-server's watch fail). When a CRD starts serving
+  # a new version, add it here AND to the policy-server RBAC - the policy
+  # itself reviews any served version of these kinds and needs no rebuild.
   contextAwareResources:
     - apiVersion: "networking.k8s.io/v1"
       kind: "Ingress"
@@ -16,21 +20,24 @@ spec:
       kind: "IngressRoute"
     - apiVersion: "v1"
       kind: "Namespace"
+  # versions are deliberately "*" - every version the API server is willing
+  # to accept must be reviewed; a pinned list would open a bypass window
+  # during a CRD version upgrade
   rules:
     - apiGroups: ["networking.k8s.io"]
-      apiVersions: ["v1"]
+      apiVersions: ["*"]
       resources: ["ingresses"]
       operations: ["CREATE", "UPDATE"]
     - apiGroups: ["gateway.networking.k8s.io"]
-      apiVersions: ["v1"]
+      apiVersions: ["*"]
       resources: ["gateways"]
       operations: ["CREATE", "UPDATE"]
     - apiGroups: ["gateway.networking.k8s.io"]
-      apiVersions: ["v1"]
+      apiVersions: ["*"]
       resources: ["httproutes"]
       operations: ["CREATE", "UPDATE"]
     - apiGroups: ["traefik.io"]
-      apiVersions: ["v1alpha1"]
+      apiVersions: ["*"]
       resources: ["ingressroutes"]
       operations: ["CREATE", "UPDATE"]
   mutating: false
