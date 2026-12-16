@@ -2231,3 +2231,216 @@ test_wild_prefix_forms_not_barestar if {
 	res := violation with input as review_traefik_wild_nested with data.inventory as {}
 	count(res) == 0
 }
+
+# =============================================================================
+# SECTION 17: TESTS - DELEGATED WILDCARD DOMAINS (settings: delegated_wildcards)
+# A platform wildcard like *.dyn.cloud.example.com is a hand-out entrypoint,
+# not an exclusive claim: when the settings delegate a domain, a conflict pair
+# is skipped when ONE side is exactly "*.<delegated>" and the two hosts differ
+# (the wildcard itself is never handed out). Both directions are required:
+# users add subdomains under the running wildcard, and the platform re-creates
+# its wildcard over the already handed-out subdomains. User-vs-user conflicts
+# inside the delegated domain, nested wildcards conflicting with ANOTHER user,
+# and every undelegated domain stay denied; without the setting the old
+# deny-everything stance is unchanged.
+# =============================================================================
+
+params_delegated := {"parameters": {"delegated_wildcards": ["dyn.cloud.example.com"]}}
+
+# settings arrive next to "review" in the input object
+delegated(review) := merged if {
+	merged := object.union(review, params_delegated)
+}
+
+delegated_with(review, domains) := merged if {
+	merged := object.union(review, {"parameters": {"delegated_wildcards": domains}})
+}
+
+# --- the platform wildcard (inventory side) ---
+inventory_gateway_delegated_wildcard := {
+	"namespace": {"tenant-a": {"gateway.networking.k8s.io/v1": {"Gateway": {"gw-dyn": {
+		"metadata": {"name": "gw-dyn", "namespace": "tenant-a"},
+		"spec": {"listeners": [{"hostname": "*.dyn.cloud.example.com"}]},
+	}}}}},
+}
+
+# a nested wildcard of the delegated domain - it is NOT the delegated one
+inventory_gateway_delegated_branch := {
+	"namespace": {"tenant-a": {"gateway.networking.k8s.io/v1": {"Gateway": {"gw-dyn-sub": {
+		"metadata": {"name": "gw-dyn-sub", "namespace": "tenant-a"},
+		"spec": {"listeners": [{"hostname": "*.sub.dyn.cloud.example.com"}]},
+	}}}}},
+}
+
+inventory_ingress_delegated_user := {
+	"namespace": {"tenant-a": {"networking.k8s.io/v1": {"Ingress": {"ing-dyn-user": {
+		"metadata": {"name": "ing-dyn-user", "namespace": "tenant-a"},
+		"spec": {"rules": [{"host": "aaa.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+}
+
+# --- user claims inside the delegated domain (review side) ---
+review_ingress_deleg_sub := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "app.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_deleg_multilabel := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "a.b.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_deleg_reclaim := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "*.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_deleg_user := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "aaa.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_deleg_sub_sub := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "app.sub.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+# the platform re-creating its own wildcard while subdomains are live
+review_gateway_deleg_recreate := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1", "kind": "Gateway"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"listeners": [{"hostname": "*.dyn.cloud.example.com"}]},
+		},
+	},
+}
+
+review_traefik_deleg_nested := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`*.app.dyn.cloud.example.com`)"}]},
+		},
+	},
+}
+
+review_httproute_deleg_sub := {
+	"review": {
+		"kind": {"group": "gateway.networking.k8s.io", "version": "v1", "kind": "HTTPRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"hostnames": ["app.dyn.cloud.example.com"]},
+		},
+	},
+}
+
+# --- delegated: the wildcard side forgives every subdomain variant ---
+test_delegated_subdomain_allowed if {
+	inp := delegated(review_ingress_deleg_sub)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 0
+}
+
+test_delegated_multilabel_allowed if {
+	inp := delegated(review_ingress_deleg_multilabel)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 0
+}
+
+test_delegated_nested_wildcard_allowed if {
+	inp := delegated(review_traefik_deleg_nested)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 0
+}
+
+# the exemption is host-based, not kind-based - HTTPRoute vs the platform Gateway
+test_delegated_httproute_allowed if {
+	inp := delegated(review_httproute_deleg_sub)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 0
+}
+
+# both directions: the platform re-creates its wildcard over a live subdomain
+test_delegated_wildcard_recreate_allowed if {
+	inp := delegated(review_gateway_deleg_recreate)
+	res := violation with input as inp with data.inventory as inventory_ingress_delegated_user
+	count(res) == 0
+}
+
+# settings are normalized like every other host (case, trailing dot)
+test_delegated_settings_normalized if {
+	inp := delegated_with(review_ingress_deleg_sub, ["dyn.cloud.example.com."])
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 0
+}
+
+# --- guards: the delegation stops at the wildcard's subdomains ---
+# reclaiming the delegated wildcard itself stays a conflict...
+test_delegated_wildcard_reclaim_denied if {
+	inp := delegated(review_ingress_deleg_reclaim)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 1
+}
+
+# ...user-vs-user inside the delegated domain stays a conflict (each side is
+# individually exempt from the platform wildcard, not from each other)...
+test_delegated_user_user_denied if {
+	inp := delegated(review_ingress_deleg_user)
+	res := violation with input as inp with data.inventory as inventory_ingress_delegated_user
+	count(res) == 1
+}
+
+# ...a nested wildcard is delegated only against the DELEGATED wildcard, not
+# against another user's claim inside it...
+test_delegated_branch_not_delegated if {
+	inp := delegated(review_ingress_deleg_sub_sub)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_branch
+	count(res) == 1
+}
+
+# ...and undelegated domains are untouched by the setting
+test_delegated_other_domain_still_denied if {
+	inp := delegated(review_ingress)
+	res := violation with input as inp with data.inventory as inventory_gateway_wildcard
+	count(res) == 1
+}
+
+# without a delegation the old deny-everything stance is unchanged...
+test_delegated_empty_settings_denies if {
+	inp := delegated_with(review_ingress_deleg_sub, [])
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 1
+}
+
+# ...likewise when the policy ships with no settings object at all
+test_delegated_no_parameters_denies if {
+	res := violation with input as review_ingress_deleg_sub with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 1
+}

@@ -1,0 +1,26 @@
+# Platform entrypoint for the hand-out domain: this wildcard Gateway claims
+# *.dyn.cloud.example.com and the policy CAP setting delegated_wildcards
+# (templates/cap-cerit-cross-traefik.yaml) frees its subdomains for users.
+# Same ns/name as the fixture in tests/test-hosts.sh, so kubectl apply and
+# the suite converge on ONE platform wildcard (the identical claim in any
+# OTHER namespace stays denied by the policy).
+# NOTE: the cluster has no GatewayClass "nginx" (same as the test templates),
+# nothing programs the data plane - the object only has to exist for the
+# policy's inventory.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ns-platform
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: dyn-platform
+  namespace: ns-platform
+spec:
+  gatewayClassName: nginx
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+    hostname: '*.dyn.cloud.example.com'

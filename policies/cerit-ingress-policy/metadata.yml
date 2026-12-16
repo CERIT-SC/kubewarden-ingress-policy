@@ -31,6 +31,18 @@ contextAwareResources:
 executionMode: gatekeeper
 backgroundAudit: true
 annotations:
+  io.kubewarden.policy.settings: |
+    {
+      "type": "object",
+      "properties": {
+        "delegated_wildcards": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Domains whose *.<domain> platform wildcard hands subdomains out to users; conflicts with exactly that wildcard are skipped (the wildcard re-claim itself stays denied)"
+        }
+      },
+      "additionalProperties": false
+    }
   io.artifacthub.displayName: CERIT-SC Ingress Policy
   io.artifacthub.resources: Ingress, Gateway, HTTPRoute, IngressRoute
   io.artifacthub.keywords: ingress, gateway, httproute, ingressroute, kubewarden

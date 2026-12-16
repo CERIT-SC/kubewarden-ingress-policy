@@ -18,6 +18,7 @@ In addition, it rejects regex-based routing matchers, which could otherwise slip
 - The bare wildcard `Host(`*`)` is rejected - Traefik treats it as a catch-all matching every request; it reads as a host claim yet conflicts with nothing
 - Traefik `router.rule`/`router.matchrule` annotations on Ingress are rejected - they replace the routing rule with hosts the policy cannot see
 - **Every rule/listener/route must claim a host** - hostless (catch-all) claims serve every domain while staying invisible to the conflict detection and are denied for all kinds, regardless of namespace or Rancher project
+- Platform wildcards used to hand subdomains out (e.g. `*.dyn.cloud.example.com`) can be [delegated by settings](#settings) - subdomains under them are then free for users, while the wildcard itself and user-vs-user conflicts stay protected
 
 > [!WARNING]
 > Although asterisk acts as wildcard for **only one level** of a domain name, the policy **detects conflicts even for multi-level** subdomains. E.g.:
@@ -41,7 +42,37 @@ Kinds are recognised by **group + kind only**, so **every API version the cluste
 
 ## Settings
 
-This policy does not take any configuration value.
+| Setting | Type | Default |
+|---------|------|---------|
+| `delegated_wildcards` | list of domain strings | empty (no delegation) |
+
+A platform wildcard such as `*.dyn.cloud.example.com` can be a hand-out
+entrypoint instead of an exclusive claim - users are meant to create their own
+`app.dyn.cloud.example.com` under it. Listing the domain delegates it:
+
+```yaml
+settings:
+  delegated_wildcards:
+    - dyn.cloud.example.com
+```
+
+A conflicting pair is then skipped when **one side is exactly `*.<delegated>`
+and the two hosts differ** - in either direction (the exemption is host-based,
+not kind-based). What stays denied:
+
+| Pair inside a delegated domain | Result |
+|--------------------------------|--------|
+| `app.dyn.cloud.example.com` vs `*.dyn.cloud.example.com` | Allowed (any host under the wildcard: literal, multi-label, nested `*.app.` wildcard) |
+| `*.dyn.cloud.example.com` vs `*.dyn.cloud.example.com` | Denied - delegation hands out subdomains, never the wildcard itself |
+| `aaa.dyn.cloud.example.com` vs `aaa.dyn.cloud.example.com` | Denied - users still conflict with each other |
+| `app.sub.dyn.cloud.example.com` vs `*.sub.dyn.cloud.example.com` | Denied - only the literal `*.<delegated>` delegates, a nested wildcard does not |
+
+The delegation overrides namespace **and** Rancher project separation (that is
+its purpose - the platform wildcard lives in its own project), it applies to
+conflicts in both directions so the platform can re-create its own wildcard
+over the already handed-out subdomains, and settings entries are normalized
+like any other host (case, trailing dot). Without the setting (or with an
+empty list) the deny-everything default is unchanged.
 
 ## Access to Kubernetes resources
 

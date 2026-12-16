@@ -63,7 +63,35 @@ normalize_host(host) := trim_suffix(lower(host), ".")
 
 host_conflict(host1, host2) := true if {
 	hosts_overlap(normalize_host(host1), normalize_host(host2))
+	not delegated_conflict(normalize_host(host1), normalize_host(host2))
 } else := false
+
+# A platform wildcard such as *.dyn.cloud.example.com is a hand-out entrypoint,
+# not an exclusive claim: the settings may delegate such a domain to users
+# (delegated_wildcards: ["dyn.cloud.example.com"]). A conflicting pair is then
+# skipped when ONE side is exactly "*.<delegated>" and the two hosts differ -
+# delegation hands out subdomains, never the wildcard itself, so the identical
+# pair (*.<d> vs *.<d>) stays a conflict, and so do user-vs-user claims inside
+# the delegated domain (neither side is the delegated wildcard there). Both
+# directions matter: users add subdomains under the running wildcard, and the
+# platform re-creates its wildcard over the already handed-out subdomains.
+# Missing settings leave the set empty - the deny-everything default is intact.
+delegated_wildcard_domains := [normalize_host(d) | d := input.parameters.delegated_wildcards[_]]
+
+is_delegated_wildcard(host) if {
+	d := delegated_wildcard_domains[_]
+	host == concat("", ["*.", d])
+}
+
+delegated_conflict(inp, inv) if {
+	is_delegated_wildcard(inp)
+	inp != inv
+}
+
+delegated_conflict(inp, inv) if {
+	is_delegated_wildcard(inv)
+	inp != inv
+}
 
 # The wildcard "*.<suffix>" nests into the wildcard "*.<other>" when its own
 # suffix lives inside the other's domain: "*.sub.example.com" nests into

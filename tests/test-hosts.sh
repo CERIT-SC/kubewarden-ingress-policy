@@ -6,6 +6,14 @@ set -u
 
 NS_A=ns-a
 NS_B=ns-b
+# platform hand-out domain: the fixture Gateway in PLATFORM_NS claims
+# "*.$DELEGATED_DOMAIN" and conflicts with exactly that wildcard are skipped
+# via the CAP setting delegated_wildcards - the value here MUST match the
+# entry in the deployed ClusterAdmissionPolicy (override by env, the CAP
+# template and gateway-dyn-platform.yaml ship with dyn.cloud.example.com)
+DELEGATED_DOMAIN="${DELEGATED_DOMAIN:-dyn.cloud.example.com}"
+PLATFORM_NS=ns-platform
+PLATFORM_GW=dyn-platform
 PASS=0; FAIL=0
 
 # Benchmark timing
@@ -349,6 +357,56 @@ run_project_test() {               # $1=name $2=project_a $3=project_b $4=expect
   clean_projects
 }
 
+apply_platform_gw() {            # the fixture is the DELEGATED wildcard itself
+  printf '%s\n' "apiVersion: gateway.networking.k8s.io/v1" "kind: Gateway" "metadata:" "  name: $PLATFORM_GW" "spec:" "  gatewayClassName: nginx" "  listeners:" "  - name: http" "    port: 80" "    protocol: HTTP" "    hostname: '*.$DELEGATED_DOMAIN'" | kubectl -n "$PLATFORM_NS" apply -f - >/dev/null 2>&1
+}
+
+# single resource against the persistent platform wildcard (other namespaces
+# of the pair stay empty - delegation is about the fixture, not a pair)
+run_deleg_test() {               # $1=name $2=kind $3=ns $4=host $5=expect
+  local name=$1 kind=$2 ns=$3 host=$4 expect=$5
+  delete_resource "$kind" "$ns" "test-deleg"
+
+  apply_resource "$kind" "$ns" "$host" "deleg"
+  local rc=$?
+
+  if { [ "$expect" = deny ] && [ $rc -ne 0 ]; } || \
+     { [ "$expect" = allow ] && [ $rc -eq 0 ]; }; then
+    printf "\033[32mPASS\033[0m %s \t(against $PLATFORM_GW)\n" "$name"
+    PASS=$((PASS+1))
+  else
+    printf "\033[31mFAIL\033[0m %s \t(against $PLATFORM_GW: expected %s)\n" "$name" "$expect"
+    FAIL=$((FAIL+1))
+  fi
+  delete_resource "$kind" "$ns" "test-deleg"
+}
+
+# two user resources in the delegated domain, the platform fixture untouched
+run_deleg_pair_test() {          # $1=name $2=kind_a $3=host_a $4=kind_b $5=host_b $6=expect
+  local name=$1 kind_a=$2 host_a=$3 kind_b=$4 host_b=$5 expect=$6
+  delete_resource "$kind_a" "$NS_A" "test-first"
+  delete_resource "$kind_b" "$NS_B" "test-second"
+
+  if ! apply_resource "$kind_a" "$NS_A" "$host_a" "first"; then
+    printf "\033[31mFAIL\033[0m %s: fail also for ns A (expected OK)\n" "$name"
+    FAIL=$((FAIL+1)); return
+  fi
+
+  apply_resource "$kind_b" "$NS_B" "$host_b" "second"
+  local rc=$?
+
+  if { [ "$expect" = deny ] && [ $rc -ne 0 ]; } || \
+     { [ "$expect" = allow ] && [ $rc -eq 0 ]; }; then
+    printf "\033[32mPASS\033[0m %s \t(pair under $DELEGATED_DOMAIN)\n" "$name"
+    PASS=$((PASS+1))
+  else
+    printf "\033[31mFAIL\033[0m %s \t(pair under $DELEGATED_DOMAIN: expected %s)\n" "$name" "$expect"
+    FAIL=$((FAIL+1))
+  fi
+  delete_resource "$kind_a" "$NS_A" "test-first"
+  delete_resource "$kind_b" "$NS_B" "test-second"
+}
+
 clean_exit() {
   clean_all
   clean_projects
@@ -378,6 +436,50 @@ for project_case in "${PROJECT_CASES[@]}"; do
   run_project_test "$name" "$proj_a" "$proj_b" "$expect"
 done
 clean_projects
+echo
+
+echo "--- delegated wildcard domain (CAP settings: delegated_wildcards) ---"
+# The platform Gateway in $PLATFORM_NS claims *.$DELEGATED_DOMAIN as the
+# hand-out entrypoint; the CAP delegates that domain via settings, so a
+# conflict pair where one side is EXACTLY this wildcard and the hosts differ
+# is skipped - any host under it (literal, nested wildcard, multi-label), any
+# Rancher project, both directions. The fixture stays on the cluster after
+# the run (it mirrors the production entrypoint, kubectl apply is idempotent
+# and equal to templates/gateway-dyn-platform.yaml).
+clean_projects
+apply_platform_gw
+sleep 2   # let the fixture reach policy-server's inventory (watch)
+run_deleg_test "delw-lit-b"        ing "$NS_B" "app.$DELEGATED_DOMAIN"           allow
+run_deleg_test "delw-nested-b"     ir  "$NS_B" "Host(\`*.app.$DELEGATED_DOMAIN\`)" allow
+run_deleg_test "delw-multilabel-b" ing "$NS_B" "a.b.$DELEGATED_DOMAIN"           allow
+# Guards: delegation covers subdomains only - reclaiming the delegated
+# wildcard itself, colliding with another user inside the delegated domain,
+# or conflicting with a nested wildcard (which is NOT the delegated one)
+# must all stay denied
+run_deleg_test "delw-claim-again-b" ing "$NS_B" "*.$DELEGATED_DOMAIN"            deny
+run_deleg_pair_test "delw-user-user-b"  ing "aaa.$DELEGATED_DOMAIN"  ing "aaa.$DELEGATED_DOMAIN"              deny
+run_deleg_pair_test "delw-not-branch-b" gw "*.sub.$DELEGATED_DOMAIN" ing "app.sub.$DELEGATED_DOMAIN"          deny
+# platform re-creation: delete the fixture, hand a subdomain out, then re-apply
+# the wildcard over the live subdomain - delegation must work in this
+# direction too, or the platform could never restore its own Gateway
+kubectl -n "$PLATFORM_NS" delete gateway "$PLATFORM_GW" --ignore-not-found >/dev/null 2>&1
+sleep 2   # the stale fixture in the inventory would deny the hand-out by itself
+delete_resource ing "$NS_B"      "test-recreate"
+delete_resource gw  "$PLATFORM_NS" "test-recreate"
+apply_resource ing "$NS_B" "app.$DELEGATED_DOMAIN" "recreate"
+if [ $? -ne 0 ]; then
+  printf "\033[31mFAIL\033[0m delw-platform-recreate: fail handing out (wildcard absent, expected OK)\n"
+  FAIL=$((FAIL+1))
+elif apply_resource gw "$PLATFORM_NS" "*.$DELEGATED_DOMAIN" "recreate"; then
+  printf "\033[32mPASS\033[0m delw-platform-recreate \t(wildcard over live subdomain)\n"
+  PASS=$((PASS+1))
+else
+  printf "\033[31mFAIL\033[0m delw-platform-recreate \t(expected allow, wildcard denied under live subdomain)\n"
+  FAIL=$((FAIL+1))
+fi
+delete_resource ing "$NS_B"        "test-recreate"
+delete_resource gw  "$PLATFORM_NS" "test-recreate"
+apply_platform_gw   # restore the fixture under its real name for the next run
 echo
 
 echo "--- host claim normalization (host case, matcher formatting) ---"

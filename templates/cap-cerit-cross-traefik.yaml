@@ -40,4 +40,11 @@ spec:
       apiVersions: ["*"]
       resources: ["ingressroutes"]
       operations: ["CREATE", "UPDATE"]
+  # platform wildcard whose subdomains are handed out to users: a conflict
+  # pair where one side is exactly this wildcard and the two hosts differ is
+  # skipped (the wildcard re-claim itself stays denied); the wildcard Gateway
+  # itself is in templates/gateway-dyn-platform.yaml
+  settings:
+    delegated_wildcards:
+      - dyn.cloud.example.com
   mutating: false
