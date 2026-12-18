@@ -2444,3 +2444,77 @@ test_delegated_no_parameters_denies if {
 	res := violation with input as review_ingress_deleg_sub with data.inventory as inventory_gateway_delegated_wildcard
 	count(res) == 1
 }
+
+# --- one-character subdomains are never handed out ---
+# Traefik derives a router's default priority from the rule length, so a host
+# like a.dyn.cloud.example.com has exactly the same length as the delegated
+# wildcard *.dyn.cloud.example.com and would TIE with it. Such a host keeps
+# conflicting with the wildcard - in both directions (a one-char subdomain
+# live under the wildcard blocks the platform from re-creating it over it).
+inventory_ingress_delegated_onechar := {
+	"namespace": {"tenant-a": {"networking.k8s.io/v1": {"Ingress": {"ing-dyn-onechar": {
+		"metadata": {"name": "ing-dyn-onechar", "namespace": "tenant-a"},
+		"spec": {"rules": [{"host": "a.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+	}}}}},
+}
+
+review_ingress_deleg_onechar := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "a.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_ingress_deleg_twochar := {
+	"review": {
+		"kind": {"group": "networking.k8s.io", "version": "v1", "kind": "Ingress"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"rules": [{"host": "ab.dyn.cloud.example.com", "http": {"paths": [{"path": "/"}]}}]},
+		},
+	},
+}
+
+review_traefik_deleg_onechar_branch := {
+	"review": {
+		"kind": {"group": "traefik.io", "version": "v1alpha1", "kind": "IngressRoute"},
+		"object": {
+			"metadata": {"namespace": "default", "name": "test"},
+			"spec": {"routes": [{"match": "Host(`*.a.dyn.cloud.example.com`)"}]},
+		},
+	},
+}
+
+# a one-char host under the delegated wildcard is not exempt from it...
+test_delegated_onechar_denied if {
+	inp := delegated(review_ingress_deleg_onechar)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 1
+}
+
+# ...and the other direction: the wildcard may not be re-created over a live
+# one-char subdomain (the priority tie would come back with it)
+test_delegated_onechar_recreate_denied if {
+	inp := delegated(review_gateway_deleg_recreate)
+	res := violation with input as inp with data.inventory as inventory_ingress_delegated_onechar
+	count(res) == 1
+}
+
+# guards: only the exact one-character host ties with the wildcard -
+# a two-character host (longer rule, strictly higher priority) stays handed out...
+test_delegated_twochar_subdomain_allowed if {
+	inp := delegated(review_ingress_deleg_twochar)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 0
+}
+
+# ...and a nested wildcard below a one-char label is longer than the delegated
+# wildcard and matches hosts the wildcard never matches - still delegated
+test_delegated_onechar_branch_allowed if {
+	inp := delegated(review_traefik_deleg_onechar_branch)
+	res := violation with input as inp with data.inventory as inventory_gateway_delegated_wildcard
+	count(res) == 0
+}

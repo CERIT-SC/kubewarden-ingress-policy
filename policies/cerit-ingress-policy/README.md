@@ -66,6 +66,7 @@ not kind-based). What stays denied:
 | `*.dyn.cloud.example.com` vs `*.dyn.cloud.example.com` | Denied - delegation hands out subdomains, never the wildcard itself |
 | `aaa.dyn.cloud.example.com` vs `aaa.dyn.cloud.example.com` | Denied - users still conflict with each other |
 | `app.sub.dyn.cloud.example.com` vs `*.sub.dyn.cloud.example.com` | Denied - only the literal `*.<delegated>` delegates, a nested wildcard does not |
+| `a.dyn.cloud.example.com` vs `*.dyn.cloud.example.com` | Denied - Traefik's default router priority is the rule length, so a one-character host ties with the wildcard; one-char subdomains are never handed out (both directions - a live one blocks the platform's own wildcard re-creation) |
 
 The delegation overrides namespace **and** Rancher project separation (that is
 its purpose - the platform wildcard lives in its own project), it applies to

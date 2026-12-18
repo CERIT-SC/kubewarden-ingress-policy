@@ -86,11 +86,28 @@ is_delegated_wildcard(host) if {
 delegated_conflict(inp, inv) if {
 	is_delegated_wildcard(inp)
 	inp != inv
+	not one_char_subdomain(inv)
 }
 
 delegated_conflict(inp, inv) if {
 	is_delegated_wildcard(inv)
 	inp != inv
+	not one_char_subdomain(inp)
+}
+
+# Traefik derives a router's default priority from the length of its rule - a
+# one-character host (a.dyn.cloud.example.com) is exactly as long as the
+# delegated wildcard (*.dyn.cloud.example.com) and would TIE with it. Such a
+# host is never handed out: the exemption does not apply to it, so it keeps
+# conflicting with the wildcard in both directions (a live one-char subdomain
+# blocks the platform from re-creating its entrypoint until it is removed).
+# Longer claims (ab.dyn..., a.b.dyn..., *.a.dyn...) out-rank the wildcard and
+# stay delegated.
+one_char_subdomain(host) if {
+	d := delegated_wildcard_domains[_]
+	suffix := concat("", [".", d])
+	endswith(host, suffix)
+	count(trim_suffix(host, suffix)) == 1
 }
 
 # The wildcard "*.<suffix>" nests into the wildcard "*.<other>" when its own
